@@ -11,6 +11,11 @@
  *   daily/YYYY-MM-DD.md    — daily append-only log (today + yesterday loaded at session start)
  *   recovery/*.json        — durable records for restoring memory_forget deletions
  *
+ * Per-project memory (see README): on first start in a project the user is asked
+ * about global vs project memory. Project mode moves all files above into
+ * memory/projects/<basename>-<hash8>/ and uses a derived qmd collection; the
+ * choice is persisted in memory/projects/registry.json.
+ *
  * Tools:
  *   memory_write   — write to MEMORY.md or daily log
  *   memory_forget  — delete matching memory entries and create a recovery record

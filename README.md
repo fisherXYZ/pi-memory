@@ -110,6 +110,34 @@ If the first search doesn't find what you need, try rephrasing or switching mode
     <recovery-id>.json    # Complete payload and restore state for a memory_forget deletion
 ```
 
+## Per-project memory
+
+On first start in a project you are asked whether to use **global memory** (shared
+across all projects — the layout shown above) or **project memory** (fully
+isolated):
+
+- **Global memory** — everything stays in `~/.pi/agent/memory/`, exactly as before.
+- **Project memory** — all memory files (MEMORY.md, SCRATCHPAD.md, daily/, recovery/)
+  live under `~/.pi/agent/memory/projects/<project-basename>-<hash8>/`. The project is
+  identified by its git root (the cwd itself when there is no git). Nothing is read
+  from, searched, or written to global memory. When project memory is created you are
+  asked per existing global MEMORY.md entry whether to copy it over (one-time; the
+  global file is never written to).
+
+The choice is remembered in `~/.pi/agent/memory/projects/registry.json` (keyed by the
+normalized project root path) — edit it manually to switch a project between modes.
+
+qmd search follows the same isolation: project mode uses its own collection
+(`pi-memory-<project-dir-name>`), auto-created and embedded on first use (the first
+semantic search in a new project may be slower). Global mode keeps using the existing
+`pi-memory` collection.
+
+`PI_MEMORY_SCOPE=global|project` forces a mode for one session (skips the prompt and
+is not persisted to the registry). Headless sessions (`pi -p`) with no registry
+record and no env var fall back to global and are not persisted. Note that
+`PI_MEMORY_DIR` takes precedence over project-mode directory selection (it pins the
+storage location for everyone).
+
 ## How it works
 
 ### Context injection
@@ -188,6 +216,7 @@ This ensures in-progress context survives compaction and is visible in the next 
 | Variable | Values | Default | Description |
 |----------|--------|---------|-------------|
 | `PI_MEMORY_DIR` | path | `~/.pi/agent/memory` | Override the memory storage directory |
+| `PI_MEMORY_SCOPE` | `global`, `project` | unset | Force the memory scope for one session; skips the startup prompt and is not persisted to the registry. See [Per-project memory](#per-project-memory) |
 | `PI_MEMORY_SNAPSHOT` | `stable`, `refresh`, `per-turn` | `stable` | `stable` snapshots once at session start and never re-renders it (deletions append a correction); `refresh` also re-renders on long-term writes and day rollover; `per-turn` rebuilds every turn (legacy behavior) |
 | `PI_MEMORY_QMD_UPDATE` | `background`, `manual`, `off` | `background` | Controls automatic `qmd update` + `qmd embed` after writes |
 | `PI_MEMORY_QMD_SEARCH_TIMEOUT_MS` | positive integer (milliseconds) | `60000` | Sets the timeout for explicit `memory_search` qmd queries |
