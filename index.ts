@@ -2002,6 +2002,15 @@ export function _resetMemorySnapshot() {
 // ---------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
+	// Subagent runner processes (pi-subagents sets PI_SUBAGENT_CHILD=1 before any
+	// session starts) register nothing: child sessions are workers that neither
+	// record nor inject memory, and an exit summary per child would pollute the
+	// memory library and burn an extra LLM call each. This mirrors pi-subagents'
+	// own convention for keeping its ambient copy inert in child hosts.
+	if (process.env.PI_SUBAGENT_CHILD === "1") {
+		return;
+	}
+
 	// --- session_start: detect qmd, auto-setup collection ---
 	pi.on("session_start", async (_event, ctx) => {
 		exitSummaryReason = null;

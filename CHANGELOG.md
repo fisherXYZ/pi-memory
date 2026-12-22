@@ -36,6 +36,14 @@ follows [Semantic Versioning](https://semver.org/).
   against the most recent handoff in today's daily log; identical content is
   skipped (the memory snapshot still refreshes on every compaction). Previously
   each compaction appended a fresh handoff even when nothing had changed.
+- pi-memory now stays completely inert in pi-subagents' detached runner
+  processes. The runner sets `PI_SUBAGENT_CHILD=1` before any session starts;
+  the extension (loaded there as an ambient extension) detects it at its entry
+  point and registers nothing, so dispatched subagents neither inject memory
+  context nor write daily/MEMORY entries, session handoffs, or exit summaries.
+  This stops each background subagent from polluting the memory library —
+  typically via the global fallback when its cwd is an unregistered nested
+  repo — with an exit summary and an extra LLM call.
 
 ## [0.4.2] — 2026-08-10
 

@@ -2162,6 +2162,25 @@ describe("extension registration", () => {
 		expect(mockPi.hooks.session_before_compact).toBeDefined();
 	});
 
+	test("registers nothing in subagent runner processes (PI_SUBAGENT_CHILD=1)", () => {
+		// pi-subagents' detached runner sets PI_SUBAGENT_CHILD=1 before any session
+		// starts. An extension loaded into that process must stay fully inert so
+		// child sessions neither record nor inject memory. This mirrors
+		// pi-subagents' own convention for keeping its ambient copy inert there.
+		const saved = process.env.PI_SUBAGENT_CHILD;
+		process.env.PI_SUBAGENT_CHILD = "1";
+		try {
+			const mockPi = createMockPi();
+			registerExtension(mockPi.pi as any);
+			expect(Object.keys(mockPi.tools)).toHaveLength(0);
+			expect(Object.keys(mockPi.hooks)).toHaveLength(0);
+			expect(Object.keys(mockPi.commands)).toHaveLength(0);
+		} finally {
+			if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD;
+			else process.env.PI_SUBAGENT_CHILD = saved;
+		}
+	});
+
 	test("tools have labels and descriptions", () => {
 		const mockPi = createMockPi();
 		registerExtension(mockPi.pi as any);
