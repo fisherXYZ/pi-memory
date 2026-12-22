@@ -11,14 +11,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as memIndex from "../index.ts";
-import {
+import registerExtension, {
 	_clearQmdStatusCaches,
 	_resetBaseDir,
 	_resetExecFileForTest,
 	_resetScopeStateForTest,
 	_setExecFileForTest,
 	dailyPath,
+	describeMemoryScope,
 	globalMemoryFile,
 	normalizeProjectKey,
 	projectDirName,
@@ -26,17 +26,8 @@ import {
 	registryPath,
 	resolveAgentDir,
 	resolveProjectRoot,
+	switchMemoryScope,
 } from "../index.ts";
-
-// RED-phase indirection: a named import of a not-yet-existing export would be a
-// link-time SyntaxError; namespace access yields undefined until it exists.
-const switchMemoryScope = (memIndex as any).switchMemoryScope as (
-	desired: "global" | "project",
-	cwd: string,
-	hooks?: { refreshSnapshot?: (reason: string) => void; ensureQmd?: () => Promise<void> },
-) => Promise<any>;
-const describeMemoryScope = (memIndex as any).describeMemoryScope as (cwd: string) => any;
-const registerExtension = memIndex.default as (pi: any) => void;
 
 // Local mock capturing registerTool/registerCommand (unit.test.ts's createMockPi
 // is not exported); shared by the tool and command test blocks.
@@ -220,6 +211,27 @@ describe("switchMemoryScope", () => {
 			expect(outcome.memoryDir).toBe(custom);
 			expect(dailyPath("2026-01-01")).toBe(path.join(custom, "daily", "2026-01-01.md"));
 			expect(outcome.unsyncedGlobalEntries).toBe(0); // source === effective file, nothing to copy
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("switching back to global respects PI_MEMORY_DIR", async () => {
+		const { project } = setupTempEnv();
+		const custom = makeTempDir();
+		process.env.PI_MEMORY_DIR = custom;
+		try {
+			// degenerate project switch: the env dir is the effective location
+			const toProject = await switchMemoryScope("project", project);
+			expect(toProject.ok).toBe(true);
+			expect(toProject.memoryDir).toBe(custom);
+			// switch back: still the env dir (PI_MEMORY_DIR pins storage for everyone),
+			// with the default collection name
+			const toGlobal = await switchMemoryScope("global", project);
+			expect(toGlobal.ok).toBe(true);
+			expect(toGlobal.memoryDir).toBe(custom);
+			expect(toGlobal.qmdCollection).toBe("pi-memory");
+			expect(dailyPath("2026-01-01")).toBe(path.join(custom, "daily", "2026-01-01.md"));
 		} finally {
 			restoreEnv();
 		}
