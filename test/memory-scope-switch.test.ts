@@ -36,6 +36,7 @@ const switchMemoryScope = (memIndex as any).switchMemoryScope as (
 	hooks?: { refreshSnapshot?: (reason: string) => void; ensureQmd?: () => Promise<void> },
 ) => Promise<any>;
 const describeMemoryScope = (memIndex as any).describeMemoryScope as (cwd: string) => any;
+const registerExtension = memIndex.default as (pi: any) => void;
 
 // File-level isolation: make qmd unavailable by default so no test can ever
 // reach the real qmd binary (the core functions probe it via ensureQmd).
@@ -79,6 +80,9 @@ function setupTempEnv(): { home: string; project: string } {
 	process.env.HOME = home;
 	delete process.env.PI_MEMORY_DIR;
 	delete process.env.PI_MEMORY_SCOPE;
+	// Sync derived module state (MEMORY_DIR etc.) with the new env — tests that
+	// don't go through applyMemoryScope would otherwise read import-time paths.
+	_resetBaseDir();
 	return { home, project: makeProjectDir() };
 }
 
@@ -326,6 +330,81 @@ describe("qmd ensure on switch", () => {
 			// add was attempted (collection missing per stub), but its failure must not fail the switch
 			expect(calls.some((a) => a[0] === "collection" && a[1] === "add")).toBe(true);
 			expect(outcome.ok).toBe(true);
+		} finally {
+			restoreEnv();
+		}
+	});
+});
+
+describe("memory_scope tool", () => {
+	// Local mock capturing registerTool/registerCommand (unit.test.ts's createMockPi
+	// is not exported); commands is reused by the /memory command tests.
+	function createSwitchMockPi() {
+		const tools: Record<string, any> = {};
+		const commands: Record<string, any> = {};
+		const pi = {
+			registerTool: (t: any) => {
+				tools[t.name] = t;
+			},
+			registerCommand: (name: string, opts: any) => {
+				commands[name] = opts;
+			},
+			on: () => () => {},
+		};
+		return { pi, tools, commands };
+	}
+
+	test("registers memory_scope with global/project/status actions", () => {
+		const { pi, tools } = createSwitchMockPi();
+		registerExtension(pi);
+		expect(tools.memory_scope).toBeDefined();
+		expect(tools.memory_scope.description).toContain("scope");
+	});
+
+	test("action=project switches scope and reports the result", async () => {
+		const { home, project } = setupTempEnv();
+		try {
+			const { pi, tools } = createSwitchMockPi();
+			registerExtension(pi);
+			const result = await tools.memory_scope.execute("test-id", { action: "project" }, undefined, undefined, {
+				cwd: project,
+			});
+			expect(result.content[0].text).toContain("project");
+			expect(result.content[0].text).toContain(path.join(home, ".pi", "agent", "memory", "projects"));
+			const key = normalizeProjectKey(resolveProjectRoot(project));
+			expect(readRegistry(registryPath(resolveAgentDir())).projects[key]?.mode).toBe("project");
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("action=status reports current scope without changing it", async () => {
+		const { home, project } = setupTempEnv();
+		try {
+			const { pi, tools } = createSwitchMockPi();
+			registerExtension(pi);
+			const result = await tools.memory_scope.execute("test-id", { action: "status" }, undefined, undefined, {
+				cwd: project,
+			});
+			const text = result.content[0].text;
+			expect(text).toContain("global"); // current default
+			expect(text).toContain(path.join(home, ".pi", "agent", "memory"));
+			expect(readRegistry(registryPath(resolveAgentDir())).projects).toEqual({}); // untouched
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("action=global updates an existing project record", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const switched = await switchMemoryScope("project", project);
+			expect(switched.ok).toBe(true);
+			const { pi, tools } = createSwitchMockPi();
+			registerExtension(pi);
+			await tools.memory_scope.execute("test-id", { action: "global" }, undefined, undefined, { cwd: project });
+			const key = normalizeProjectKey(resolveProjectRoot(project));
+			expect(readRegistry(registryPath(resolveAgentDir())).projects[key]?.mode).toBe("global");
 		} finally {
 			restoreEnv();
 		}

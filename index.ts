@@ -463,6 +463,21 @@ export function describeMemoryScope(cwd: string): ScopeStatus {
 	};
 }
 
+/** Format a scope status snapshot as human-readable text (tool + command share this). */
+function formatScopeStatusText(status: ScopeStatus): string {
+	const entry = status.registryEntry;
+	const entryLine = entry
+		? `Registry entry: ${entry.mode} (${entry.dir || "-"}, ${entry.chosenAt})`
+		: "Registry entry: none";
+	return [
+		`Memory scope: ${status.mode}`,
+		`Memory directory: ${status.memoryDir}`,
+		`qmd collection: ${status.qmdCollection}`,
+		entryLine,
+		`PI_MEMORY_SCOPE: ${status.envScope ?? "not set"}`,
+	].join("\n");
+}
+
 /** Reset scope module state to defaults (for testing). No I/O. */
 export function _resetScopeStateForTest() {
 	activeQmdCollection = deriveQmdCollectionName("global");
@@ -2992,6 +3007,30 @@ export default function (pi: ExtensionAPI) {
 					qmdUpdateMode: getQmdUpdateMode(),
 				},
 			};
+		},
+	});
+
+	// --- memory_scope tool ---
+	pi.registerTool({
+		name: "memory_scope",
+		label: "Memory Scope",
+		description: [
+			"Change or inspect the memory scope for the current project.",
+			"action 'global': use shared global memory; 'project': isolate memory into a per-project directory (registry.json, effective immediately, no content migration); 'status': report the current scope, memory directory, and qmd collection.",
+			"Use when the user wants to switch a project between global and isolated memory, or asks which memory mode is active.",
+		].join("\n"),
+		parameters: Type.Object({
+			action: StringEnum(["global", "project", "status"] as const, {
+				description: "What to do: switch to 'global'/'project' memory, or inspect with 'status'",
+			}),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			if (params.action === "status") {
+				const text = formatScopeStatusText(describeMemoryScope(ctx.cwd));
+				return { content: [{ type: "text", text }], details: {} };
+			}
+			const outcome = await switchMemoryScope(params.action, ctx.cwd);
+			return { content: [{ type: "text", text: outcome.message }], details: {} };
 		},
 	});
 }
