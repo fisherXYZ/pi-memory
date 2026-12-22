@@ -12,8 +12,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+	appendEntriesToFile,
 	decideScope,
+	formatSyncedEntries,
 	normalizeProjectKey,
+	parseMemoryEntries,
 	parseScopeEnv,
 	projectDirName,
 	type Registry,
@@ -175,5 +178,66 @@ describe("decideScope", () => {
 		const d = decideScope({ hasUI: true });
 		expect(d.source).toBe("prompt");
 		expect(d.mode).toBeUndefined();
+	});
+});
+
+describe("parseMemoryEntries", () => {
+	test("splits on marker lines and keeps text without markers", () => {
+		const content = [
+			"<!-- 2026-12-22 10:19:05 [abc] -->",
+			"#preference first entry",
+			"",
+			"<!-- 2026-12-22 11:00:14 [def] -->",
+			"#decision second entry",
+		].join("\n");
+		const entries = parseMemoryEntries(content);
+		expect(entries.length).toBe(2);
+		expect(entries[0].marker).toBe("<!-- 2026-12-22 10:19:05 [abc] -->");
+		expect(entries[0].text).toBe("#preference first entry");
+		expect(entries[1].text).toBe("#decision second entry");
+	});
+	test("treats leading text before the first marker as one entry", () => {
+		const entries = parseMemoryEntries("loose preamble\n\n<!-- m -->\nbody");
+		expect(entries.length).toBe(2);
+		expect(entries[0].marker).toBe("");
+		expect(entries[0].text).toBe("loose preamble");
+	});
+	test("returns empty for empty content and skips empty entries", () => {
+		expect(parseMemoryEntries("")).toEqual([]);
+		expect(parseMemoryEntries("   \n  ")).toEqual([]);
+		expect(parseMemoryEntries("<!-- m -->\n\n<!-- n2 -->\nreal")).toEqual([{ marker: "<!-- n2 -->", text: "real" }]);
+	});
+});
+
+describe("formatSyncedEntries / appendEntriesToFile", () => {
+	test("roundtrips through format", () => {
+		const entries = [{ marker: "<!-- m -->", text: "body" }];
+		expect(formatSyncedEntries(entries)).toBe("<!-- m -->\nbody\n");
+	});
+	test("append creates the file when missing", () => {
+		const dir = makeTempDir();
+		const file = path.join(dir, "sub", "MEMORY.md");
+		const n = appendEntriesToFile(file, [{ marker: "<!-- m -->", text: "body" }]);
+		expect(n).toBe(1);
+		expect(fs.readFileSync(file, "utf-8")).toBe("<!-- m -->\nbody\n");
+	});
+	test("append separates from existing target content", () => {
+		const dir = makeTempDir();
+		const file = path.join(dir, "MEMORY.md");
+		fs.writeFileSync(file, "old content\n", "utf-8");
+		appendEntriesToFile(file, [{ marker: "<!-- m -->", text: "new" }]);
+		expect(fs.readFileSync(file, "utf-8")).toBe("old content\n\n<!-- m -->\nnew\n");
+	});
+	test("append copies entries without touching a separate source file", () => {
+		const dir = makeTempDir();
+		const source = path.join(dir, "global-MEMORY.md");
+		const target = path.join(dir, "project", "MEMORY.md");
+		const content = "<!-- m1 -->\nentry one\n\n<!-- m2 -->\nentry two\n";
+		fs.writeFileSync(source, content, "utf-8");
+		const entries = parseMemoryEntries(content);
+		const n = appendEntriesToFile(target, entries);
+		expect(n).toBe(2);
+		expect(fs.readFileSync(source, "utf-8")).toBe(content);
+		expect(fs.readFileSync(target, "utf-8")).toBe(content);
 	});
 });

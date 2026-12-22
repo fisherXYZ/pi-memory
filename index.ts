@@ -268,6 +268,64 @@ export function decideScope(input: { envScope?: MemoryScope; entry?: RegistryEnt
 	return { source: "prompt", persist: false };
 }
 
+// ---------------------------------------------------------------------------
+// Memory entry sync (global MEMORY.md -> a newly created project memory)
+// ---------------------------------------------------------------------------
+
+export interface MemoryEntry {
+	marker: string;
+	text: string;
+}
+
+/**
+ * Split MEMORY.md content into entries. Entries are delimited by top-level
+ * `<!-- ... -->` marker lines (the format memory_write produces). Text before
+ * the first marker becomes one entry with an empty marker.
+ */
+export function parseMemoryEntries(content: string): MemoryEntry[] {
+	const entries: MemoryEntry[] = [];
+	let marker = "";
+	let lines: string[] = [];
+	const flush = () => {
+		const text = lines.join("\n").trim();
+		if (text) entries.push({ marker, text });
+	};
+	for (const line of content.split("\n")) {
+		if (/^<!--.*-->$/.test(line)) {
+			flush();
+			marker = line;
+			lines = [];
+		} else {
+			lines.push(line);
+		}
+	}
+	flush();
+	return entries;
+}
+
+/** Format entries back into the file layout memory_write produces. */
+export function formatSyncedEntries(entries: MemoryEntry[]): string {
+	return entries.map((e) => (e.marker ? `${e.marker}\n${e.text}` : e.text)).join("\n\n") + "\n";
+}
+
+/**
+ * Append `entries` to `file`, creating it (and parent directories) if needed.
+ * Existing content is preserved; a blank line separates it from the appended
+ * entries. Used for the one-time "sync existing global entries" step when a
+ * project chooses per-project memory.
+ */
+export function appendEntriesToFile(file: string, entries: MemoryEntry[]): number {
+	if (entries.length === 0) return 0;
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	let prefix = "";
+	if (fs.existsSync(file)) {
+		const existing = fs.readFileSync(file, "utf-8");
+		if (existing.trim()) prefix = existing.endsWith("\n") ? "\n" : "\n\n";
+	}
+	fs.appendFileSync(file, prefix + formatSyncedEntries(entries), "utf-8");
+	return entries.length;
+}
+
 // Daily logs are keyed by the user's LOCAL calendar day. toISOString() is UTC,
 // which filed every evening write (after 5pm PDT) under tomorrow's date and
 // made the injected "today's log" look at the wrong file.
