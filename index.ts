@@ -344,6 +344,7 @@ export function appendEntriesToFile(file: string, entries: MemoryEntry[]): numbe
  * collection name (the user's existing qmd collection is never touched).
  */
 export function applyMemoryScope(mode: MemoryScope, projectRoot?: string, dirName?: string): void {
+	activeScopeMode = mode;
 	if (mode === "project" && projectRoot && !process.env.PI_MEMORY_DIR) {
 		const name = dirName ?? projectDirName(projectRoot);
 		_setBaseDir(path.join(resolveAgentDir(), "memory", "projects", name));
@@ -358,6 +359,114 @@ export function applyMemoryScope(mode: MemoryScope, projectRoot?: string, dirNam
 /** The global MEMORY.md location, independent of the current session's scope. */
 export function globalMemoryFile(): string {
 	return path.join(resolveMemoryDir(), "MEMORY.md");
+}
+
+// ---------------------------------------------------------------------------
+// Scope switching (memory_scope tool / /memory command)
+// ---------------------------------------------------------------------------
+
+/** The scope mode currently in effect; set by applyMemoryScope, read by describeMemoryScope. */
+let activeScopeMode: MemoryScope = "global";
+
+export interface ScopeSwitchOutcome {
+	ok: boolean;
+	message: string;
+	mode?: MemoryScope;
+	memoryDir?: string;
+	qmdCollection?: string;
+	unsyncedGlobalEntries?: number;
+	blockedBy?: "env";
+}
+
+export interface ScopeStatus {
+	projectRoot: string;
+	projectKey: string;
+	mode: MemoryScope;
+	memoryDir: string;
+	qmdCollection: string;
+	registryEntry?: RegistryEntry;
+	envScope?: MemoryScope;
+}
+
+/**
+ * Switch the active memory scope (global <-> project) and persist the choice.
+ * Order matters: the registry is written first (it is the source of truth —
+ * a failed later step self-heals on the next session_start), then paths and
+ * the qmd collection are applied, then the unsynced-global count is reported.
+ * Content is never migrated: the old directory is left exactly as it was.
+ */
+export async function switchMemoryScope(
+	desired: MemoryScope,
+	cwd: string,
+	hooks?: {
+		refreshSnapshot?: (reason: string) => void;
+		ensureQmd?: () => Promise<void>;
+	},
+): Promise<ScopeSwitchOutcome> {
+	const envScope = parseScopeEnv(process.env);
+	if (envScope) {
+		return {
+			ok: false,
+			blockedBy: "env",
+			message: `PI_MEMORY_SCOPE=${envScope} is set and takes precedence; unset it to switch scopes via this command.`,
+		};
+	}
+
+	const root = resolveProjectRoot(cwd);
+	const key = normalizeProjectKey(root);
+	const dirName = desired === "project" ? projectDirName(root) : "";
+	const registryFile = registryPath(resolveAgentDir());
+	const registry = readRegistry(registryFile);
+	writeRegistry(registryFile, setProjectMode(registry, key, desired, dirName));
+
+	applyMemoryScope(desired, root, desired === "project" ? dirName : undefined);
+
+	const source = globalMemoryFile();
+	const unsynced =
+		desired === "project" && source !== MEMORY_FILE ? parseMemoryEntries(readFileSafe(source) ?? "").length : 0;
+
+	(hooks?.refreshSnapshot ?? ((reason: string) => refreshMemorySnapshot(reason)))("scope-switch");
+	await hooks?.ensureQmd?.();
+
+	const lines = [
+		`Memory scope switched to ${desired}.`,
+		`Memory directory: ${MEMORY_DIR}`,
+		`qmd collection: ${qmdCollection()}`,
+	];
+	if (unsynced > 0) {
+		lines.push(
+			`${unsynced} existing global memory entries were not copied. To migrate them, ask me to copy them, copy them manually, or remove this project's registry.json entry and run pi in a terminal to answer the sync prompt.`,
+		);
+	}
+	return {
+		ok: true,
+		mode: desired,
+		memoryDir: MEMORY_DIR,
+		qmdCollection: qmdCollection(),
+		unsyncedGlobalEntries: unsynced,
+		message: lines.join("\n"),
+	};
+}
+
+/** Read-only snapshot of the current memory scope for a project. */
+export function describeMemoryScope(cwd: string): ScopeStatus {
+	const root = resolveProjectRoot(cwd);
+	const key = normalizeProjectKey(root);
+	return {
+		projectRoot: root,
+		projectKey: key,
+		mode: activeScopeMode,
+		memoryDir: MEMORY_DIR,
+		qmdCollection: qmdCollection(),
+		registryEntry: readRegistry(registryPath(resolveAgentDir())).projects[key],
+		envScope: parseScopeEnv(process.env),
+	};
+}
+
+/** Reset scope module state to defaults (for testing). No I/O. */
+export function _resetScopeStateForTest() {
+	activeQmdCollection = deriveQmdCollectionName("global");
+	activeScopeMode = "global";
 }
 
 export const SCOPE_PROMPT_OPTIONS = [
