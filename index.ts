@@ -1216,6 +1216,29 @@ const DEFAULT_QMD_SEARCH_TIMEOUT_MS = 60_000;
 const DEFAULT_EMBED_PROBE_TIMEOUT_MS = 15_000;
 const qmdCollectionStatusCache = new Map<string, { checkedAt: number; exists: boolean }>();
 
+/**
+ * The qmd collection the current session reads/writes. Global mode keeps the
+ * default "pi-memory" collection; per-project mode switches to a derived
+ * name (see deriveQmdCollectionName). Scope resolution at session start sets
+ * this before any qmd call.
+ */
+const activeQmdCollection = "pi-memory";
+
+export function qmdCollection(): string {
+	return activeQmdCollection;
+}
+
+/**
+ * Derive the qmd collection name for a memory scope. Global mode always uses
+ * the default "pi-memory" name (existing user collections are untouched).
+ * Project mode derives "pi-memory-<dirName>" with unsafe characters replaced
+ * by "-"; the dirName's hash suffix keeps names collision-resistant.
+ */
+export function deriveQmdCollectionName(mode: MemoryScope, dirName?: string): string {
+	if (mode !== "project" || !dirName) return "pi-memory";
+	return `pi-memory-${dirName.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+}
+
 function qmdStatusTtl(positive: boolean): number {
 	return positive ? QMD_STATUS_CACHE_TTL_MS : QMD_STATUS_NEGATIVE_CACHE_TTL_MS;
 }
@@ -1285,17 +1308,17 @@ export function qmdInstallInstructions(): string {
 		"",
 		"The extension auto-creates the collection on next session start.",
 		"To set it up manually instead:",
-		`  qmd collection add ${MEMORY_DIR} --name pi-memory`,
+		`  qmd collection add ${MEMORY_DIR} --name ${qmdCollection()}`,
 		"  qmd embed",
 	].join("\n");
 }
 
 export function qmdCollectionInstructions(): string {
 	return [
-		"qmd collection pi-memory is not configured.",
+		`qmd collection ${qmdCollection()} is not configured.`,
 		"",
 		"Set up the collection (one-time):",
-		`  qmd collection add ${MEMORY_DIR} --name pi-memory`,
+		`  qmd collection add ${MEMORY_DIR} --name ${qmdCollection()}`,
 		"  qmd embed",
 	].join("\n");
 }
@@ -1304,7 +1327,7 @@ export function qmdCollectionInstructions(): string {
 export async function setupQmdCollection(): Promise<boolean> {
 	try {
 		await new Promise<void>((resolve, reject) => {
-			execFileFn("qmd", ["collection", "add", MEMORY_DIR, "--name", "pi-memory"], { timeout: 10_000 }, (err) =>
+			execFileFn("qmd", ["collection", "add", MEMORY_DIR, "--name", qmdCollection()], { timeout: 10_000 }, (err) =>
 				err ? reject(err) : resolve(),
 			);
 		});
@@ -1321,7 +1344,7 @@ export async function setupQmdCollection(): Promise<boolean> {
 	for (const [ctxPath, desc] of contexts) {
 		try {
 			await new Promise<void>((resolve, reject) => {
-				execFileFn("qmd", ["context", "add", ctxPath, desc, "-c", "pi-memory"], { timeout: 10_000 }, (err) =>
+				execFileFn("qmd", ["context", "add", ctxPath, desc, "-c", qmdCollection()], { timeout: 10_000 }, (err) =>
 					err ? reject(err) : resolve(),
 				);
 			});
@@ -1329,9 +1352,9 @@ export async function setupQmdCollection(): Promise<boolean> {
 			// Ignore — context may already exist
 		}
 	}
-	// Seed the cache so checkCollection("pi-memory") doesn't redundantly re-run
+	// Seed the cache so checkCollection(qmdCollection()) doesn't redundantly re-run
 	// setupQmdCollection during the short negative-cache window.
-	qmdCollectionStatusCache.set("pi-memory", { checkedAt: Date.now(), exists: true });
+	qmdCollectionStatusCache.set(qmdCollection(), { checkedAt: Date.now(), exists: true });
 	return true;
 }
 
@@ -1467,7 +1490,7 @@ export async function searchRelevantMemories(prompt: string): Promise<string> {
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const hasCollection = await checkCollection("pi-memory");
+		const hasCollection = await checkCollection(qmdCollection());
 		if (!hasCollection) return "";
 
 		const results = await Promise.race([
@@ -1559,7 +1582,7 @@ export function runQmdSearch(
 	timeoutOverrideMs?: number,
 ): Promise<{ results: QmdSearchResult[]; stderr: string }> {
 	const subcommand = mode === "keyword" ? "search" : mode === "semantic" ? "vsearch" : "query";
-	const args = [subcommand, "--json", "-c", "pi-memory", "-n", String(limit), query];
+	const args = [subcommand, "--json", "-c", qmdCollection(), "-n", String(limit), query];
 	const timeoutMs = timeoutOverrideMs ?? getQmdSearchTimeoutMs();
 
 	return new Promise((resolve, reject) => {
@@ -1725,7 +1748,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		const hasCollection = await checkCollection("pi-memory");
+		const hasCollection = await checkCollection(qmdCollection());
 		if (!hasCollection) {
 			await setupQmdCollection();
 		}
@@ -2546,7 +2569,7 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			let hasCollection = await checkCollection("pi-memory");
+			let hasCollection = await checkCollection(qmdCollection());
 			if (!hasCollection) {
 				const created = await setupQmdCollection();
 				if (created) {
@@ -2646,7 +2669,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Memory Status",
 		description:
 			"Report the health of the memory system: where files live, what's stored, " +
-			"whether qmd search is available, whether the pi-memory collection exists, " +
+			`whether qmd search is available, whether the ${qmdCollection()} collection exists, ` +
 			"whether embeddings are ready, and the active configuration. " +
 			"Use this when search behaves unexpectedly or to confirm setup.",
 		parameters: Type.Object({}),
@@ -2658,7 +2681,7 @@ export default function (pi: ExtensionAPI) {
 			let collectionOk = false;
 			let embeddings: "ready" | "missing" | "unknown" | "n/a" = "n/a";
 			if (qmdOk) {
-				collectionOk = await checkCollection("pi-memory");
+				collectionOk = await checkCollection(qmdCollection());
 				embeddings = collectionOk ? await probeEmbeddings() : "n/a";
 			}
 

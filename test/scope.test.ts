@@ -12,13 +12,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+	_resetExecFileForTest,
+	_setExecFileForTest,
 	appendEntriesToFile,
 	decideScope,
+	deriveQmdCollectionName,
 	formatSyncedEntries,
 	normalizeProjectKey,
 	parseMemoryEntries,
 	parseScopeEnv,
 	projectDirName,
+	qmdCollection,
 	type Registry,
 	type RegistryEntry,
 	readRegistry,
@@ -26,6 +30,7 @@ import {
 	resolveAgentDir,
 	resolveProjectRoot,
 	setProjectMode,
+	setupQmdCollection,
 	writeRegistry,
 } from "../index.ts";
 
@@ -239,5 +244,46 @@ describe("formatSyncedEntries / appendEntriesToFile", () => {
 		expect(n).toBe(2);
 		expect(fs.readFileSync(source, "utf-8")).toBe(content);
 		expect(fs.readFileSync(target, "utf-8")).toBe(content);
+	});
+});
+
+describe("deriveQmdCollectionName", () => {
+	test("global mode keeps the default collection name", () => {
+		expect(deriveQmdCollectionName("global")).toBe("pi-memory");
+		expect(qmdCollection()).toBe("pi-memory");
+	});
+	test("project mode derives from dirName", () => {
+		expect(deriveQmdCollectionName("project", "pi-memory-a1b2c3d4")).toBe("pi-memory-pi-memory-a1b2c3d4");
+	});
+	test("project mode sanitizes unsafe characters and keeps the hash suffix", () => {
+		// "my proj-中文-a1b2c3d4": space → -, 中 → -, 文 → - (existing dashes kept)
+		expect(deriveQmdCollectionName("project", "my proj-中文-a1b2c3d4")).toBe("pi-memory-my-proj----a1b2c3d4");
+	});
+	test("project mode without dirName falls back to the default name", () => {
+		expect(deriveQmdCollectionName("project")).toBe("pi-memory");
+	});
+});
+
+describe("qmd collection threading", () => {
+	test("setupQmdCollection uses the active collection name in global mode", async () => {
+		const calls: string[][] = [];
+		_setExecFileForTest(((_file: string, args: string[], _opts: any, cb: any) => {
+			calls.push(args);
+			cb(null, "", "");
+		}) as any);
+		try {
+			await setupQmdCollection();
+			const addCall = calls.find((a) => a[0] === "collection" && a[1] === "add");
+			expect(addCall).toBeDefined();
+			expect(addCall![addCall!.indexOf("--name") + 1]).toBe("pi-memory");
+			// every context add also references the active collection
+			const ctxCalls = calls.filter((a) => a[0] === "context" && a[1] === "add");
+			expect(ctxCalls.length).toBeGreaterThan(0);
+			for (const a of ctxCalls) {
+				expect(a[a.indexOf("-c") + 1]).toBe("pi-memory");
+			}
+		} finally {
+			_resetExecFileForTest();
+		}
 	});
 });
