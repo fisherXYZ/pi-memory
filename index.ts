@@ -426,7 +426,7 @@ export async function switchMemoryScope(
 		desired === "project" && source !== MEMORY_FILE ? parseMemoryEntries(readFileSafe(source) ?? "").length : 0;
 
 	(hooks?.refreshSnapshot ?? ((reason: string) => refreshMemorySnapshot(reason)))("scope-switch");
-	await hooks?.ensureQmd?.();
+	await (hooks?.ensureQmd ?? ensureQmdForActiveScope)();
 
 	const lines = [
 		`Memory scope switched to ${desired}.`,
@@ -467,6 +467,21 @@ export function describeMemoryScope(cwd: string): ScopeStatus {
 export function _resetScopeStateForTest() {
 	activeQmdCollection = deriveQmdCollectionName("global");
 	activeScopeMode = "global";
+}
+
+/**
+ * Ensure the qmd collection for the active scope exists. Silent: never throws,
+ * never prompts; qmd failures must not fail a scope switch.
+ */
+export async function ensureQmdForActiveScope(): Promise<void> {
+	try {
+		if (!(await detectQmd())) return;
+		const hasCollection = await checkCollection(qmdCollection());
+		if (!hasCollection) await setupQmdCollection();
+		ensureQmdEmbed();
+	} catch {
+		// silent by design
+	}
 }
 
 export const SCOPE_PROMPT_OPTIONS = [

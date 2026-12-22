@@ -1,19 +1,23 @@
 /**
- * Unit tests for the memory-scope switch core (switchMemoryScope / describeMemoryScope).
+ * Unit tests for the memory-scope switch feature (core functions, qmd ensure,
+ * memory_scope tool, /memory command).
  *
  * Run: bun test test/memory-scope-switch.test.ts
  *
  * Uses temp directories for all file I/O — does not touch real memory files.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as memIndex from "../index.ts";
 import {
+	_clearQmdStatusCaches,
 	_resetBaseDir,
+	_resetExecFileForTest,
 	_resetScopeStateForTest,
+	_setExecFileForTest,
 	dailyPath,
 	globalMemoryFile,
 	normalizeProjectKey,
@@ -32,6 +36,26 @@ const switchMemoryScope = (memIndex as any).switchMemoryScope as (
 	hooks?: { refreshSnapshot?: (reason: string) => void; ensureQmd?: () => Promise<void> },
 ) => Promise<any>;
 const describeMemoryScope = (memIndex as any).describeMemoryScope as (cwd: string) => any;
+
+// File-level isolation: make qmd unavailable by default so no test can ever
+// reach the real qmd binary (the core functions probe it via ensureQmd).
+// Task 2's tests install their own stub per-test, overriding this one.
+beforeEach(() => {
+	_clearQmdStatusCaches();
+	_setExecFileForTest(((
+		_file: string,
+		_args: string[],
+		_opts: unknown,
+		cb: (err: Error | null, stdout: string, stderr: string) => void,
+	) => {
+		cb(new Error("qmd stubbed out for test isolation"), "", "");
+	}) as any);
+});
+
+afterEach(() => {
+	_resetExecFileForTest();
+	_clearQmdStatusCaches();
+});
 
 function makeTempDir(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "pi-mem-switch-"));
@@ -208,6 +232,100 @@ describe("describeMemoryScope", () => {
 			expect(status.envScope).toBeUndefined();
 			process.env.PI_MEMORY_SCOPE = "global";
 			expect(describeMemoryScope(project).envScope).toBe("global");
+		} finally {
+			restoreEnv();
+		}
+	});
+});
+
+describe("qmd ensure on switch", () => {
+	function stubQmd(handler: (args: string[]) => { err: Error | null; stdout?: string }): string[][] {
+		const calls: string[][] = [];
+		_setExecFileForTest(((
+			_file: string,
+			args: string[],
+			_opts: unknown,
+			cb: (err: Error | null, stdout: string, stderr: string) => void,
+		) => {
+			calls.push(args);
+			const { err, stdout } = handler(args);
+			cb(err, stdout ?? "", "");
+		}) as any);
+		return calls;
+	}
+
+	// The file-level beforeEach stubs qmd unavailable; stubQmd below replaces it per-test.
+	test("project switch creates the derived collection when missing", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const calls = stubQmd((args) => {
+				if (args[0] === "collection" && args[1] === "list" && args[2] === "--json")
+					return { err: null, stdout: "[]" };
+				return { err: null };
+			});
+			const outcome = await switchMemoryScope("project", project);
+			expect(outcome.ok).toBe(true);
+			const add = calls.find((a) => a[0] === "collection" && a[1] === "add");
+			expect(add).toBeDefined();
+			expect(add![2]).toBe(outcome.memoryDir); // path = project memory dir
+			const dirName = projectDirName(resolveProjectRoot(project));
+			expect(add![add!.indexOf("--name") + 1]).toBe(`pi-memory-${dirName}`);
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("project switch skips add when the collection already exists", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const dirName = projectDirName(resolveProjectRoot(project));
+			const calls = stubQmd((args) => {
+				if (args[0] === "collection" && args[1] === "list" && args[2] === "--json") {
+					return { err: null, stdout: JSON.stringify([{ name: `pi-memory-${dirName}` }]) };
+				}
+				return { err: null };
+			});
+			const outcome = await switchMemoryScope("project", project);
+			expect(outcome.ok).toBe(true);
+			// must consult the collection list, and must not add when it exists
+			expect(calls.some((a) => a[0] === "collection" && a[1] === "list" && a[2] === "--json")).toBe(true);
+			expect(calls.some((a) => a[0] === "collection" && a[1] === "add")).toBe(false);
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("qmd unavailable: switch succeeds without collection operations", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const calls = stubQmd((args) => {
+				if (args[0] === "collection" && args[1] === "list" && args[2] !== "--json")
+					return { err: new Error("not found") };
+				return { err: null };
+			});
+			const outcome = await switchMemoryScope("project", project);
+			expect(outcome.ok).toBe(true);
+			// must probe availability, but skip all collection/embed/context operations
+			expect(calls.some((a) => a[0] === "collection" && a[1] === "list")).toBe(true);
+			expect(calls.some((a) => a[1] === "add" || a[0] === "embed" || a[0] === "context")).toBe(false);
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("qmd failure during ensure does not fail the switch", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const calls = stubQmd((args) => {
+				if (args[0] === "collection" && args[1] === "list" && args[2] === "--json")
+					return { err: null, stdout: "[]" };
+				if (args[0] === "collection" && args[1] === "add") return { err: new Error("boom") };
+				return { err: null };
+			});
+			const outcome = await switchMemoryScope("project", project);
+			// add was attempted (collection missing per stub), but its failure must not fail the switch
+			expect(calls.some((a) => a[0] === "collection" && a[1] === "add")).toBe(true);
+			expect(outcome.ok).toBe(true);
 		} finally {
 			restoreEnv();
 		}
