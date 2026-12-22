@@ -38,6 +38,23 @@ const switchMemoryScope = (memIndex as any).switchMemoryScope as (
 const describeMemoryScope = (memIndex as any).describeMemoryScope as (cwd: string) => any;
 const registerExtension = memIndex.default as (pi: any) => void;
 
+// Local mock capturing registerTool/registerCommand (unit.test.ts's createMockPi
+// is not exported); shared by the tool and command test blocks.
+function createSwitchMockPi() {
+	const tools: Record<string, any> = {};
+	const commands: Record<string, any> = {};
+	const pi = {
+		registerTool: (t: any) => {
+			tools[t.name] = t;
+		},
+		registerCommand: (name: string, opts: any) => {
+			commands[name] = opts;
+		},
+		on: () => () => {},
+	};
+	return { pi, tools, commands };
+}
+
 // File-level isolation: make qmd unavailable by default so no test can ever
 // reach the real qmd binary (the core functions probe it via ensureQmd).
 // Task 2's tests install their own stub per-test, overriding this one.
@@ -337,23 +354,6 @@ describe("qmd ensure on switch", () => {
 });
 
 describe("memory_scope tool", () => {
-	// Local mock capturing registerTool/registerCommand (unit.test.ts's createMockPi
-	// is not exported); commands is reused by the /memory command tests.
-	function createSwitchMockPi() {
-		const tools: Record<string, any> = {};
-		const commands: Record<string, any> = {};
-		const pi = {
-			registerTool: (t: any) => {
-				tools[t.name] = t;
-			},
-			registerCommand: (name: string, opts: any) => {
-				commands[name] = opts;
-			},
-			on: () => () => {},
-		};
-		return { pi, tools, commands };
-	}
-
 	test("registers memory_scope with global/project/status actions", () => {
 		const { pi, tools } = createSwitchMockPi();
 		registerExtension(pi);
@@ -405,6 +405,71 @@ describe("memory_scope tool", () => {
 			await tools.memory_scope.execute("test-id", { action: "global" }, undefined, undefined, { cwd: project });
 			const key = normalizeProjectKey(resolveProjectRoot(project));
 			expect(readRegistry(registryPath(resolveAgentDir())).projects[key]?.mode).toBe("global");
+		} finally {
+			restoreEnv();
+		}
+	});
+});
+
+describe("/memory command", () => {
+	const notifyCtx = (project: string, notifications: string[]) => ({
+		cwd: project,
+		hasUI: true,
+		mode: "tui",
+		ui: { notify: (m: string) => notifications.push(m) },
+	});
+
+	test("registers the memory command with completions", () => {
+		const { pi, commands } = createSwitchMockPi();
+		registerExtension(pi);
+		expect(commands.memory).toBeDefined();
+		expect(commands.memory.getArgumentCompletions("p")?.map((i: any) => i.value)).toEqual(["project"]);
+		expect(commands.memory.getArgumentCompletions("")?.map((i: any) => i.value)).toEqual([
+			"global",
+			"project",
+			"status",
+		]);
+	});
+
+	test("handler project switches and notifies", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const { pi, commands } = createSwitchMockPi();
+			registerExtension(pi);
+			const notifications: string[] = [];
+			await commands.memory.handler("project", notifyCtx(project, notifications));
+			expect(notifications.join("\n")).toContain("project");
+			const key = normalizeProjectKey(resolveProjectRoot(project));
+			expect(readRegistry(registryPath(resolveAgentDir())).projects[key]?.mode).toBe("project");
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("handler status notifies current scope", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const { pi, commands } = createSwitchMockPi();
+			registerExtension(pi);
+			const notifications: string[] = [];
+			await commands.memory.handler("status", notifyCtx(project, notifications));
+			expect(notifications.join("\n")).toContain("global");
+		} finally {
+			restoreEnv();
+		}
+	});
+
+	test("handler with no or unknown argument notifies usage", async () => {
+		const { project } = setupTempEnv();
+		try {
+			const { pi, commands } = createSwitchMockPi();
+			registerExtension(pi);
+			for (const arg of ["", "bogus"]) {
+				const notifications: string[] = [];
+				await commands.memory.handler(arg, notifyCtx(project, notifications));
+				expect(notifications.join("\n")).toContain("/memory");
+			}
+			expect(readRegistry(registryPath(resolveAgentDir())).projects).toEqual({});
 		} finally {
 			restoreEnv();
 		}

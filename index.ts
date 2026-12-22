@@ -3033,4 +3033,31 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: outcome.message }], details: {} };
 		},
 	});
+
+	// --- /memory command ---
+	pi.registerCommand("memory", {
+		description: "Switch or inspect this project's memory scope (global/project/status)",
+		getArgumentCompletions: (prefix: string) => {
+			const all = [
+				{ value: "global", label: "global memory (shared)" },
+				{ value: "project", label: "project memory (isolated)" },
+				{ value: "status", label: "show current scope" },
+			];
+			const filtered = all.filter((c) => c.value.startsWith(prefix.toLowerCase()));
+			return filtered.length > 0 ? filtered : null;
+		},
+		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+			if (arg !== "global" && arg !== "project" && arg !== "status") {
+				ctx.ui.notify("Usage: /memory global | /memory project | /memory status", "info");
+				return;
+			}
+			if (arg === "status") {
+				ctx.ui.notify(formatScopeStatusText(describeMemoryScope(ctx.cwd)), "info");
+				return;
+			}
+			const outcome = await switchMemoryScope(arg, ctx.cwd);
+			ctx.ui.notify(outcome.message, outcome.ok ? "info" : "warning");
+		},
+	});
 }

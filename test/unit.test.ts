@@ -79,17 +79,21 @@ function cleanupTmpDir() {
 function createMockPi() {
 	const tools: Record<string, any> = {};
 	const hooks: Record<string, (...args: unknown[]) => unknown> = {};
+	const commands: Record<string, any> = {};
 
 	const pi = {
 		registerTool(toolDef: any) {
 			tools[toolDef.name] = toolDef;
+		},
+		registerCommand(name: string, opts: any) {
+			commands[name] = opts;
 		},
 		on(event: string, handler: (...args: unknown[]) => unknown) {
 			hooks[event] = handler;
 		},
 	};
 
-	return { pi, tools, hooks };
+	return { pi, tools, hooks, commands };
 }
 
 /** Create a mock tool execution context. */
