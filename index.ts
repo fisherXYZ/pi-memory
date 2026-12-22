@@ -24,7 +24,7 @@
  */
 
 import { type ExecFileOptions, execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Message, StringEnum, Type } from "@earendil-works/pi-ai";
@@ -85,6 +85,60 @@ export function ensureDirs() {
 	fs.mkdirSync(MEMORY_DIR, { recursive: true });
 	fs.mkdirSync(DAILY_DIR, { recursive: true });
 	fs.mkdirSync(RECOVERY_DIR, { recursive: true });
+}
+
+// ---------------------------------------------------------------------------
+// Project identity (per-project memory scope)
+// ---------------------------------------------------------------------------
+
+/**
+ * Walk up from `cwd` looking for a directory containing `.git` (directory or
+ * file — git worktrees use a file). Returns the project root, or `cwd` itself
+ * when there is no git repository anywhere up the tree.
+ */
+export function resolveProjectRoot(cwd: string): string {
+	let cur = cwd;
+	for (;;) {
+		if (fs.existsSync(path.join(cur, ".git"))) return cur;
+		const parent = path.dirname(cur);
+		if (parent === cur) return cwd;
+		cur = parent;
+	}
+}
+
+/**
+ * Registry key for a project: a stable, normalized form of its root path.
+ * Resolves to an absolute path, follows symlinks when possible, uses forward
+ * slashes, and lowercases a Windows drive letter so the same directory always
+ * maps to the same key. When realpath fails on Windows (case-insensitive
+ * filesystem), the whole key is lowercased so project identity stays stable
+ * across casing differences.
+ */
+export function normalizeProjectKey(rootPath: string): string {
+	const resolved = path.resolve(rootPath);
+	let base = resolved;
+	let hasRealpath = false;
+	try {
+		base = fs.realpathSync(resolved);
+		hasRealpath = true;
+	} catch {
+		// keep the resolved path when realpath fails (e.g. missing directory)
+	}
+	let key = base.split(path.sep).join("/");
+	if (/^[A-Za-z]:/.test(key)) key = key[0].toLowerCase() + key.slice(1);
+	if (!hasRealpath && process.platform === "win32") key = key.toLowerCase();
+	return key;
+}
+
+/**
+ * Project memory directory name: `<basename>-<first 8 hex chars of sha256(key)>`,
+ * e.g. `pi-memory-a1b2c3d4`. Deterministic and collision-resistant across
+ * same-basename directories.
+ */
+export function projectDirName(rootPath: string): string {
+	const key = normalizeProjectKey(rootPath);
+	const hash = createHash("sha256").update(key).digest("hex").slice(0, 8);
+	return `${path.basename(key)}-${hash}`;
 }
 
 // Daily logs are keyed by the user's LOCAL calendar day. toISOString() is UTC,
