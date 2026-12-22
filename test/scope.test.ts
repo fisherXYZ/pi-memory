@@ -12,12 +12,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+	_resetBaseDir,
 	_resetExecFileForTest,
 	_setExecFileForTest,
 	appendEntriesToFile,
+	applyMemoryScope,
+	dailyPath,
 	decideScope,
 	deriveQmdCollectionName,
 	formatSyncedEntries,
+	globalMemoryFile,
 	normalizeProjectKey,
 	parseMemoryEntries,
 	parseScopeEnv,
@@ -284,6 +288,98 @@ describe("qmd collection threading", () => {
 			}
 		} finally {
 			_resetExecFileForTest();
+		}
+	});
+});
+
+describe("applyMemoryScope", () => {
+	let savedHome: string | undefined;
+	let savedMemDir: string | undefined;
+
+	function restoreEnv() {
+		if (savedHome === undefined) delete process.env.HOME;
+		else process.env.HOME = savedHome;
+		if (savedMemDir === undefined) delete process.env.PI_MEMORY_DIR;
+		else process.env.PI_MEMORY_DIR = savedMemDir;
+	}
+
+	test("project mode places memory under the default agent dir with a derived collection", () => {
+		savedHome = process.env.HOME;
+		savedMemDir = process.env.PI_MEMORY_DIR;
+		const home = makeTempDir();
+		process.env.HOME = home;
+		delete process.env.PI_MEMORY_DIR;
+		try {
+			applyMemoryScope("project", path.join(home, "proj"), "proj-12345678");
+			expect(dailyPath("2026-01-01")).toBe(
+				path.join(home, ".pi", "agent", "memory", "projects", "proj-12345678", "daily", "2026-01-01.md"),
+			);
+			expect(qmdCollection()).toBe("pi-memory-proj-12345678");
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("project mode derives the dir name from the project root when not given", () => {
+		savedHome = process.env.HOME;
+		savedMemDir = process.env.PI_MEMORY_DIR;
+		const home = makeTempDir();
+		process.env.HOME = home;
+		delete process.env.PI_MEMORY_DIR;
+		const root = path.join(home, "work", "myproj");
+		try {
+			applyMemoryScope("project", root);
+			expect(dailyPath("2026-01-01")).toContain(path.join("projects", projectDirName(root)));
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("project mode with PI_MEMORY_DIR set falls back to the env dir (degenerate)", () => {
+		savedHome = process.env.HOME;
+		savedMemDir = process.env.PI_MEMORY_DIR;
+		const custom = makeTempDir();
+		process.env.PI_MEMORY_DIR = custom;
+		try {
+			applyMemoryScope("project", "c:/whatever");
+			expect(dailyPath("2026-01-01")).toBe(path.join(custom, "daily", "2026-01-01.md"));
+			expect(qmdCollection()).toBe("pi-memory");
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("global mode resets to the default location and collection name", () => {
+		savedHome = process.env.HOME;
+		savedMemDir = process.env.PI_MEMORY_DIR;
+		const home = makeTempDir();
+		process.env.HOME = home;
+		delete process.env.PI_MEMORY_DIR;
+		try {
+			applyMemoryScope("project", path.join(home, "proj"), "proj-12345678");
+			applyMemoryScope("global");
+			expect(dailyPath("2026-01-01")).toBe(path.join(home, ".pi", "agent", "memory", "daily", "2026-01-01.md"));
+			expect(qmdCollection()).toBe("pi-memory");
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+});
+
+describe("globalMemoryFile", () => {
+	test("follows PI_MEMORY_DIR and ignores the current scope", () => {
+		const savedMemDir = process.env.PI_MEMORY_DIR;
+		const custom = makeTempDir();
+		process.env.PI_MEMORY_DIR = custom;
+		try {
+			expect(globalMemoryFile()).toBe(path.join(custom, "MEMORY.md"));
+		} finally {
+			if (savedMemDir === undefined) delete process.env.PI_MEMORY_DIR;
+			else process.env.PI_MEMORY_DIR = savedMemDir;
 		}
 	});
 });

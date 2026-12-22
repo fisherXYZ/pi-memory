@@ -326,6 +326,112 @@ export function appendEntriesToFile(file: string, entries: MemoryEntry[]): numbe
 	return entries.length;
 }
 
+// ---------------------------------------------------------------------------
+// Scope application (session start)
+// ---------------------------------------------------------------------------
+
+/**
+ * Apply a memory scope to the module-level memory paths and the active qmd
+ * collection name. Project mode without PI_MEMORY_DIR switches every memory
+ * file into the per-project directory under the default agent dir and derives
+ * a project qmd collection. The degenerate project+PI_MEMORY_DIR combination
+ * and global mode both reset to the env/default location with the default
+ * collection name (the user's existing qmd collection is never touched).
+ */
+export function applyMemoryScope(mode: MemoryScope, projectRoot?: string, dirName?: string): void {
+	if (mode === "project" && projectRoot && !process.env.PI_MEMORY_DIR) {
+		const name = dirName ?? projectDirName(projectRoot);
+		_setBaseDir(path.join(resolveAgentDir(), "memory", "projects", name));
+		activeQmdCollection = deriveQmdCollectionName("project", name);
+	} else {
+		_resetBaseDir();
+		activeQmdCollection = deriveQmdCollectionName("global");
+	}
+	ensureDirs();
+}
+
+/** The global MEMORY.md location, independent of the current session's scope. */
+export function globalMemoryFile(): string {
+	return path.join(resolveMemoryDir(), "MEMORY.md");
+}
+
+const SCOPE_PROMPT_OPTIONS = [
+	"Global memory (shared across all projects)",
+	"Project memory (isolated, per-project directory)",
+] as const;
+
+/** Ask the user which memory mode this project should use; undefined = dismissed. */
+async function promptScopeChoice(ctx: any): Promise<MemoryScope | undefined> {
+	const choice = await ctx.ui.select("How should memory work for this project?", [...SCOPE_PROMPT_OPTIONS]);
+	if (choice === SCOPE_PROMPT_OPTIONS[1]) return "project";
+	if (choice === SCOPE_PROMPT_OPTIONS[0]) return "global";
+	return undefined;
+}
+
+/**
+ * One-time sync when a project chooses per-project memory: ask for each
+ * existing global MEMORY.md entry whether to copy it into the new project
+ * memory. The global file is only read, never written. Skipped when the
+ * effective MEMORY_FILE is the same file (degenerate PI_MEMORY_DIR setup).
+ */
+async function syncGlobalEntriesToProject(ctx: any): Promise<void> {
+	const source = globalMemoryFile();
+	if (source === MEMORY_FILE) return;
+	let content = "";
+	try {
+		content = fs.readFileSync(source, "utf-8");
+	} catch {
+		return; // no global MEMORY.md yet — nothing to sync
+	}
+	const entries = parseMemoryEntries(content);
+	if (entries.length === 0) return;
+	const synced: MemoryEntry[] = [];
+	for (const entry of entries) {
+		const title = entry.marker ? "Sync existing global memory entry?" : "Sync unmarked global memory text?";
+		const body = entry.marker ? `${entry.marker}\n${entry.text}` : entry.text;
+		if (await ctx.ui.confirm(title, body)) synced.push(entry);
+	}
+	if (synced.length > 0) appendEntriesToFile(MEMORY_FILE, synced);
+}
+
+/**
+ * Resolve the memory scope for the current session and apply it. Called at
+ * session_start before any qmd or memory access. Priority: PI_MEMORY_SCOPE
+ * env > registry record > headless fallback (global) > interactive prompt.
+ * Only prompt answers are written to the registry.
+ */
+async function resolveAndApplyScope(ctx: any): Promise<void> {
+	const root = resolveProjectRoot(ctx.cwd);
+	const key = normalizeProjectKey(root);
+	const registryFile = registryPath(resolveAgentDir());
+	const registry = readRegistry(registryFile);
+	const decision = decideScope({
+		envScope: parseScopeEnv(process.env),
+		entry: registry.projects[key],
+		hasUI: ctx.hasUI === true,
+	});
+
+	let mode: MemoryScope;
+	if (decision.mode) {
+		mode = decision.mode;
+	} else {
+		const choice = await promptScopeChoice(ctx);
+		if (!choice) return; // dismissed: stay global this session, registry untouched
+		mode = choice;
+	}
+
+	const dirName = mode === "project" ? projectDirName(root) : "";
+	applyMemoryScope(mode, root, mode === "project" ? dirName : undefined);
+
+	if (decision.source === "prompt") {
+		writeRegistry(registryFile, setProjectMode(registry, key, mode, dirName));
+	}
+
+	if (decision.source === "prompt" && mode === "project") {
+		await syncGlobalEntriesToProject(ctx);
+	}
+}
+
 // Daily logs are keyed by the user's LOCAL calendar day. toISOString() is UTC,
 // which filed every evening write (after 5pm PDT) under tomorrow's date and
 // made the injected "today's log" look at the wrong file.
@@ -1222,7 +1328,7 @@ const qmdCollectionStatusCache = new Map<string, { checkedAt: number; exists: bo
  * name (see deriveQmdCollectionName). Scope resolution at session start sets
  * this before any qmd call.
  */
-const activeQmdCollection = "pi-memory";
+let activeQmdCollection = "pi-memory";
 
 export function qmdCollection(): string {
 	return activeQmdCollection;
@@ -1738,6 +1844,9 @@ export default function (pi: ExtensionAPI) {
 				return undefined;
 			});
 		}
+
+		// Resolve per-project memory scope BEFORE any qmd or memory access.
+		await resolveAndApplyScope(ctx).catch(() => {});
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
