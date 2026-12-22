@@ -49,12 +49,26 @@ type MemoryEnv = Partial<
 
 export function resolveMemoryDir(env: MemoryEnv = process.env): string {
 	if (env.PI_MEMORY_DIR) return env.PI_MEMORY_DIR;
-	const home =
+	return path.join(resolveHome(env), ".pi", "agent", "memory");
+}
+
+/** Home directory resolution shared by resolveMemoryDir and resolveAgentDir. */
+function resolveHome(env: MemoryEnv): string {
+	return (
 		env.HOME ??
 		env.USERPROFILE ??
 		(env.HOMEDRIVE && env.HOMEPATH ? `${env.HOMEDRIVE}${env.HOMEPATH}` : undefined) ??
-		"~";
-	return path.join(home, ".pi", "agent", "memory");
+		"~"
+	);
+}
+
+/**
+ * The agent directory (`<home>/.pi/agent`). Used for the per-project memory
+ * registry, which always lives at the DEFAULT agent location regardless of
+ * PI_MEMORY_DIR (registry is infrastructure, not memory data).
+ */
+export function resolveAgentDir(env: MemoryEnv = process.env): string {
+	return path.join(resolveHome(env), ".pi", "agent");
 }
 
 let MEMORY_DIR = resolveMemoryDir();
@@ -139,6 +153,119 @@ export function projectDirName(rootPath: string): string {
 	const key = normalizeProjectKey(rootPath);
 	const hash = createHash("sha256").update(key).digest("hex").slice(0, 8);
 	return `${path.basename(key)}-${hash}`;
+}
+
+// ---------------------------------------------------------------------------
+// Memory scope registry (per-project memory)
+// ---------------------------------------------------------------------------
+
+export type MemoryScope = "global" | "project";
+
+export interface RegistryEntry {
+	mode: MemoryScope;
+	dir: string;
+	chosenAt: string;
+}
+
+export interface Registry {
+	projects: Record<string, RegistryEntry>;
+}
+
+/**
+ * Registry file location: `<agentDir>/memory/projects/registry.json`.
+ * Joined with forward slashes so the path is identical on every platform
+ * (the fs APIs accept forward slashes on Windows).
+ */
+export function registryPath(agentDir: string): string {
+	return `${agentDir.replace(/[\\/]+$/, "")}/memory/projects/registry.json`;
+}
+
+/**
+ * Read the registry. A missing, unreadable, malformed, or wrongly-typed file
+ * is treated as an empty registry — never throws, so a corrupted registry
+ * degrades to "ask the user again" instead of breaking session start.
+ */
+export function readRegistry(file: string): Registry {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+	} catch {
+		return { projects: {} };
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { projects: {} };
+	const projects: Record<string, RegistryEntry> = {};
+	const raw = (parsed as { projects?: unknown }).projects;
+	if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+		for (const [key, value] of Object.entries(raw)) {
+			if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+			const entry = value as { mode?: unknown; dir?: unknown; chosenAt?: unknown };
+			if (entry.mode !== "global" && entry.mode !== "project") continue;
+			if (typeof entry.dir !== "string") continue;
+			projects[key] = {
+				mode: entry.mode,
+				dir: entry.dir,
+				chosenAt: typeof entry.chosenAt === "string" ? entry.chosenAt : "",
+			};
+		}
+	}
+	return { projects };
+}
+
+/**
+ * Atomic registry write: serialize to a temp file in the same directory, then
+ * rename. A crash mid-write leaves the previous registry intact instead of a
+ * half-written file.
+ */
+export function writeRegistry(file: string, registry: Registry): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(tmp, JSON.stringify(registry, null, 2) + "\n", "utf-8");
+	try {
+		fs.renameSync(tmp, file);
+	} catch (err) {
+		try {
+			fs.rmSync(tmp, { force: true });
+		} catch {
+			// best effort cleanup
+		}
+		throw err;
+	}
+}
+
+/** Return a new registry with `key` set to `mode`/`dir`; the input is untouched. */
+export function setProjectMode(registry: Registry, key: string, mode: MemoryScope, dir: string): Registry {
+	return {
+		...registry,
+		projects: {
+			...registry.projects,
+			[key]: { mode, dir, chosenAt: new Date().toISOString() },
+		},
+	};
+}
+
+/** `PI_MEMORY_SCOPE` override; only "global" and "project" are accepted. */
+export function parseScopeEnv(env: MemoryEnv): MemoryScope | undefined {
+	const value = env.PI_MEMORY_SCOPE?.trim();
+	return value === "global" || value === "project" ? value : undefined;
+}
+
+export type ScopeDecisionSource = "env" | "registry" | "prompt" | "headless";
+
+/**
+ * Decide the memory scope for a session. Priority: env override > registry
+ * entry > headless fallback (global, not persisted) > ask the user. Only
+ * prompt answers are persisted by the caller; env and headless results are
+ * session-local.
+ */
+export function decideScope(input: { envScope?: MemoryScope; entry?: RegistryEntry; hasUI: boolean }): {
+	mode?: MemoryScope;
+	source: ScopeDecisionSource;
+	persist: boolean;
+} {
+	if (input.envScope) return { mode: input.envScope, source: "env", persist: false };
+	if (input.entry) return { mode: input.entry.mode, source: "registry", persist: false };
+	if (!input.hasUI) return { mode: "global", source: "headless", persist: false };
+	return { source: "prompt", persist: false };
 }
 
 // Daily logs are keyed by the user's LOCAL calendar day. toISOString() is UTC,
