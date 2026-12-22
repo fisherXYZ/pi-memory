@@ -6,6 +6,17 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `memory_scope` tool and `/memory global|project|status` command to switch a
+  project's memory scope at any time, from any client (pi-webview included —
+  a `/memory` line there arrives as a chat message the agent answers via the
+  tool). Switching is immediate (memory paths + qmd collection + context
+  snapshot) and persisted to `registry.json`. Memory content is never migrated:
+  the old directory is left untouched and unsynced global entries are reported
+  with migration hints. Switching is refused while `PI_MEMORY_SCOPE` is set
+  (the env var takes precedence).
+
 ### Fixed
 
 - The memory-scope startup prompt no longer blocks session start for RPC

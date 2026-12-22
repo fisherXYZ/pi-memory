@@ -85,6 +85,7 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 | `scratchpad` | Add/done/undo/clear/list checklist items |
 | `memory_search` | Search across all memory files (requires qmd) |
 | `memory_status` | Health check: where files live, qmd/collection/embeddings state, active config |
+| `memory_scope` | Switch or inspect this project's memory scope (`global`/`project`/`status`) |
 
 ### memory_search modes
 
@@ -144,6 +145,31 @@ those sessions skip the prompt entirely: they use an existing registry choice,
 `PI_MEMORY_SCOPE`, or fall back to global memory. Answer once in a terminal (or
 edit `registry.json` manually) to enable project memory for that project
 everywhere, webview included.
+
+### Switching scope later
+
+You are not stuck with the startup choice. Switch a project between modes at
+any time, from any client:
+
+- **Terminal**: `/memory global`, `/memory project`, or `/memory status`.
+- **pi-webview / any chat client**: ask the agent — it calls the `memory_scope`
+  tool (e.g. "switch this project to project memory"). A `/memory` line sent
+  from a non-terminal client arrives as a chat message, which the agent answers
+  through the tool.
+
+Switching is immediate: memory paths, the qmd collection, and the injected
+context snapshot all follow the new scope, and the choice is persisted to
+`registry.json` (a terminal start afterwards reads it without prompting).
+
+**Memory content is never migrated.** Switching only changes where memory is
+read from and written to; the old directory is left exactly as it was. When
+switching to project memory while global MEMORY.md has entries, the result
+reports how many entries were not copied, with migration options: ask the
+agent to copy them, copy them manually, or remove the project's `registry.json`
+entry and answer the startup prompt in a terminal.
+
+If `PI_MEMORY_SCOPE` is set, switching is refused — the env var takes
+precedence for the session (unset it to switch persistently).
 
 ## How it works
 
