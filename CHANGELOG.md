@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Repeated compaction with unchanged open scratchpad items no longer appends a
+  duplicate session handoff. Before writing, the handoff body is compared
+  against the most recent handoff in today's daily log; identical content is
+  skipped (the memory snapshot still refreshes on every compaction). Previously
+  each compaction appended a fresh handoff even when nothing had changed.
+
 ## [0.4.2] — 2026-08-10
 
 ### Added
