@@ -138,6 +138,13 @@ record and no env var fall back to global and are not persisted. Note that
 `PI_MEMORY_DIR` takes precedence over project-mode directory selection (it pins the
 storage location for everyone).
 
+The startup prompt is **terminal-only**. Clients that run pi in RPC mode
+(pi-webview, IDE companions) cannot answer dialogs during session startup, so
+those sessions skip the prompt entirely: they use an existing registry choice,
+`PI_MEMORY_SCOPE`, or fall back to global memory. Answer once in a terminal (or
+edit `registry.json` manually) to enable project memory for that project
+everywhere, webview included.
+
 ## How it works
 
 ### Context injection

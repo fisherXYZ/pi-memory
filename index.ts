@@ -360,7 +360,7 @@ export function globalMemoryFile(): string {
 	return path.join(resolveMemoryDir(), "MEMORY.md");
 }
 
-const SCOPE_PROMPT_OPTIONS = [
+export const SCOPE_PROMPT_OPTIONS = [
 	"Global memory (shared across all projects)",
 	"Project memory (isolated, per-project directory)",
 ] as const;
@@ -405,7 +405,7 @@ async function syncGlobalEntriesToProject(ctx: any): Promise<void> {
  * env > registry record > headless fallback (global) > interactive prompt.
  * Only prompt answers are written to the registry.
  */
-async function resolveAndApplyScope(ctx: any): Promise<void> {
+export async function resolveAndApplyScope(ctx: any): Promise<void> {
 	const root = resolveProjectRoot(ctx.cwd);
 	const key = normalizeProjectKey(root);
 	const registryFile = registryPath(resolveAgentDir());
@@ -413,7 +413,14 @@ async function resolveAndApplyScope(ctx: any): Promise<void> {
 	const decision = decideScope({
 		envScope: parseScopeEnv(process.env),
 		entry: registry.projects[key],
-		hasUI: ctx.hasUI === true,
+		// Only the terminal TUI can reliably answer interactive prompts. In RPC
+		// mode (pi-webview, IDE companions) ctx.hasUI is true, but clients may
+		// be unable to answer dialogs during session startup: pi-webview cannot
+		// respond to extension_ui_request until startup completes and would
+		// never reply, blocking session_start forever (and retrying endlessly).
+		// Fall back to the headless path there; a terminal session can still
+		// answer once (the registry is shared) or PI_MEMORY_SCOPE can force it.
+		hasUI: ctx.mode === "tui",
 	});
 
 	let mode: MemoryScope;

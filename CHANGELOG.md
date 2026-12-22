@@ -6,6 +6,17 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The memory-scope startup prompt no longer blocks session start for RPC
+  clients (pi-webview, IDE companions). Those clients report a dialog-capable
+  UI (`hasUI` true) but cannot answer extension dialogs during startup, so the
+  unanswered `select` request hung `session_start` and the client retried
+  endlessly. Interactive prompts are now TUI-only; RPC sessions use an existing
+  registry choice, `PI_MEMORY_SCOPE`, or fall back to global memory. Verified
+  with `scripts/rpc-smoke.cjs` (spawns `pi --mode rpc` with an isolated agent
+  dir and a stub qmd).
+
 ## [0.4.2] — 2026-08-10
 
 ### Added

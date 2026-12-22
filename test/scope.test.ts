@@ -32,7 +32,9 @@ import {
 	readRegistry,
 	registryPath,
 	resolveAgentDir,
+	resolveAndApplyScope,
 	resolveProjectRoot,
+	SCOPE_PROMPT_OPTIONS,
 	setProjectMode,
 	setupQmdCollection,
 	writeRegistry,
@@ -380,6 +382,122 @@ describe("globalMemoryFile", () => {
 		} finally {
 			if (savedMemDir === undefined) delete process.env.PI_MEMORY_DIR;
 			else process.env.PI_MEMORY_DIR = savedMemDir;
+		}
+	});
+});
+
+describe("resolveAndApplyScope mode gating", () => {
+	let savedHome: string | undefined;
+	let savedMemDir: string | undefined;
+	let savedScopeEnv: string | undefined;
+
+	function restoreEnv() {
+		if (savedHome === undefined) delete process.env.HOME;
+		else process.env.HOME = savedHome;
+		if (savedMemDir === undefined) delete process.env.PI_MEMORY_DIR;
+		else process.env.PI_MEMORY_DIR = savedMemDir;
+		if (savedScopeEnv === undefined) delete process.env.PI_MEMORY_SCOPE;
+		else process.env.PI_MEMORY_SCOPE = savedScopeEnv;
+	}
+
+	function setupTempHome(): string {
+		savedHome = process.env.HOME;
+		savedMemDir = process.env.PI_MEMORY_DIR;
+		savedScopeEnv = process.env.PI_MEMORY_SCOPE;
+		const home = makeTempDir();
+		process.env.HOME = home;
+		delete process.env.PI_MEMORY_DIR;
+		delete process.env.PI_MEMORY_SCOPE;
+		return home;
+	}
+
+	function makeProjectDir(): string {
+		const project = makeTempDir();
+		// Anchor the project root so resolveProjectRoot stops here.
+		fs.mkdirSync(path.join(project, ".git"));
+		return project;
+	}
+
+	function fakeCtx(
+		cwd: string,
+		mode: string,
+		selectImpl?: (title: string, options: readonly string[]) => Promise<string | undefined>,
+	) {
+		const calls: string[] = [];
+		const ctx = {
+			// RPC mode is dialog-capable per pi's ExtensionContext (hasUI true).
+			cwd,
+			hasUI: true,
+			mode,
+			ui: {
+				select: async (title: string, options: string[]) => {
+					calls.push("select");
+					return selectImpl ? selectImpl(title, options) : undefined;
+				},
+				confirm: async () => {
+					calls.push("confirm");
+					return false;
+				},
+			},
+		};
+		return { ctx, calls };
+	}
+
+	test("rpc mode never prompts: the client cannot answer dialogs at startup, so fall back to global", async () => {
+		const home = setupTempHome();
+		const project = makeProjectDir();
+		try {
+			const { ctx, calls } = fakeCtx(project, "rpc");
+			await resolveAndApplyScope(ctx);
+			// pi-webview runs pi with --mode rpc: hasUI is true there, but the
+			// webview cannot answer extension_ui_request during startup and would
+			// never reply, blocking session_start forever. No select may be issued.
+			expect(calls).toEqual([]);
+			expect(dailyPath("2026-01-01")).toBe(path.join(home, ".pi", "agent", "memory", "daily", "2026-01-01.md"));
+			const registry = readRegistry(registryPath(resolveAgentDir()));
+			expect(registry.projects).toEqual({});
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("tui mode still prompts and persists the project choice", async () => {
+		setupTempHome();
+		const project = makeProjectDir();
+		try {
+			const { ctx, calls } = fakeCtx(project, "tui", async () => SCOPE_PROMPT_OPTIONS[1]);
+			await resolveAndApplyScope(ctx);
+			expect(calls).toEqual(["select"]);
+			const root = resolveProjectRoot(project);
+			const key = normalizeProjectKey(root);
+			const registry = readRegistry(registryPath(resolveAgentDir()));
+			expect(registry.projects[key]?.mode).toBe("project");
+			expect(registry.projects[key]?.dir).toBe(projectDirName(root));
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("registry entry wins in rpc mode without prompting", async () => {
+		const home = setupTempHome();
+		const project = makeProjectDir();
+		try {
+			const root = resolveProjectRoot(project);
+			const key = normalizeProjectKey(root);
+			const registryFile = registryPath(resolveAgentDir());
+			writeRegistry(registryFile, setProjectMode({ projects: {} }, key, "project", projectDirName(root)));
+			const { ctx, calls } = fakeCtx(project, "rpc");
+			await resolveAndApplyScope(ctx);
+			expect(calls).toEqual([]);
+			// Project scope applied under the per-project directory.
+			expect(dailyPath("2026-01-01")).toBe(
+				path.join(home, ".pi", "agent", "memory", "projects", projectDirName(root), "daily", "2026-01-01.md"),
+			);
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
 		}
 	});
 });
