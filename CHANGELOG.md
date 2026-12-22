@@ -27,6 +27,15 @@ follows [Semantic Versioning](https://semver.org/).
   registry choice, `PI_MEMORY_SCOPE`, or fall back to global memory. Verified
   with `scripts/rpc-smoke.cjs` (spawns `pi --mode rpc` with an isolated agent
   dir and a stub qmd).
+- Session handoffs no longer nest previous handoffs. The "Recent daily log"
+  context tail appended by `session_before_compact` duplicated content the
+  memory snapshot already injects and pulled an earlier handoff into a later
+  one; it is removed, so each handoff records only open scratchpad items.
+- Repeated compaction with unchanged open scratchpad items no longer appends a
+  duplicate session handoff. Before writing, the handoff body is compared
+  against the most recent handoff in today's daily log; identical content is
+  skipped (the memory snapshot still refreshes on every compaction). Previously
+  each compaction appended a fresh handoff even when nothing had changed.
 
 ## [0.4.2] — 2026-08-10
 

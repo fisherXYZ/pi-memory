@@ -1118,6 +1118,29 @@ const SCRATCHPAD_META_COMMENT_REGEX = /^<!-- \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}
 const MEMORY_ENTRY_META_COMMENT_REGEX =
 	/^<!-- (?:(?:last updated: )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}|HANDOFF \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[[^\]\r\n]+\] -->$/;
 const RECOVERY_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HANDOFF_MARKER_REGEX = /^<!-- HANDOFF \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[[^\]\r\n]+\] -->$/;
+
+/**
+ * Return the body of the last HANDOFF block in `content` (everything after the
+ * marker line, up to the next HANDOFF marker or a blank line), or null when the
+ * content has no handoff. Used to skip appending a handoff whose content is
+ * identical to the most recent one.
+ */
+function lastHandoffBody(content: string): string | null {
+	const lines = content.split("\n");
+	let lastIdx = -1;
+	for (let i = 0; i < lines.length; i++) {
+		if (HANDOFF_MARKER_REGEX.test(lines[i])) lastIdx = i;
+	}
+	if (lastIdx === -1) return null;
+	const bodyLines: string[] = [];
+	for (let i = lastIdx + 1; i < lines.length; i++) {
+		const line = lines[i];
+		if (HANDOFF_MARKER_REGEX.test(line) || line.trim() === "") break;
+		bodyLines.push(line);
+	}
+	return bodyLines.join("\n");
+}
 
 type MemoryTarget = "long_term" | "daily";
 
@@ -2187,10 +2210,16 @@ export default function (pi: ExtensionAPI) {
 		try {
 			if (parts.length === 0) return;
 
-			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
-
+			const handoffBody = ["## Session Handoff", ...parts].join("\n");
 			const filePath = dailyPath(todayStr());
 			const existing = readFileSafe(filePath) ?? "";
+
+			// Skip when the most recent handoff in today's log already carries the
+			// same content (repeated compaction with unchanged open work). The
+			// timestamp/session marker differs each time, so compare the body only.
+			if (lastHandoffBody(existing) === handoffBody) return;
+
+			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, handoffBody].join("\n");
 			const separator = existing.trim() ? "\n\n" : "";
 			fs.writeFileSync(filePath, existing + separator + handoff, "utf-8");
 			await ensureQmdAvailableForUpdate();

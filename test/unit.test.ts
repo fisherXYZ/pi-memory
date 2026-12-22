@@ -1847,21 +1847,51 @@ describe("lifecycle hooks", () => {
 	});
 
 	test("session_before_compact does not nest a previous handoff into a later one", async () => {
+		// First compaction: one open item.
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
 		const ctx = createMockCtx();
-
-		// First compaction writes handoff #1 (the daily log is empty beforehand,
-		// so handoff #1 carries no recent-context section yet).
 		await hooks.session_before_compact({}, ctx);
-		// Second compaction: handoff #2 reads the last 15 lines of the daily log,
-		// which now contain handoff #1. It must not embed handoff #1 again.
+		// Second compaction uses a DIFFERENT open-item set, so its handoff differs
+		// from the first and is not skipped by same-content dedup. That keeps this a
+		// valid no-nesting check: handoff #2 must be its own section, not embed #1.
+		fs.writeFileSync(
+			path.join(tmpDir, "SCRATCHPAD.md"),
+			"# Scratchpad\n\n- [ ] Follow up\n- [ ] Review PR #42",
+			"utf-8",
+		);
 		await hooks.session_before_compact({}, ctx);
 
 		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
 		const handoffSections = content.split("## Session Handoff").length - 1;
-		// Two compactions => exactly two handoff sections. Before the fix, handoff
-		// #2 embeds handoff #1 via its "Recent daily log context", giving three.
+		// Two compactions with differing open items => exactly two handoff sections.
 		expect(handoffSections).toBe(2);
+	});
+
+	test("session_before_compact skips a handoff identical to the previous one", async () => {
+		// Same open item at both compactions: the second handoff would be identical
+		// to the first, so it must be skipped instead of appended again.
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
+		const ctx = createMockCtx();
+		await hooks.session_before_compact({}, ctx);
+		await hooks.session_before_compact({}, ctx);
+
+		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
+		const handoffSections = content.split("## Session Handoff").length - 1;
+		expect(handoffSections).toBe(1);
+	});
+
+	test("session_before_compact still dedups when unrelated content follows the last handoff", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
+		const ctx = createMockCtx();
+		await hooks.session_before_compact({}, ctx);
+		// Unrelated daily content lands after the handoff; dedup must still recognize
+		// the handoff above it (stop at the blank line) and skip the identical new one.
+		fs.appendFileSync(dailyPath(todayStr()), "\n\nA note unrelated to the handoff\n", "utf-8");
+		await hooks.session_before_compact({}, ctx);
+
+		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
+		const handoffSections = content.split("## Session Handoff").length - 1;
+		expect(handoffSections).toBe(1);
 	});
 
 	test("session_before_compact does not notify when no memory", async () => {
