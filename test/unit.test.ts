@@ -1842,6 +1842,24 @@ describe("lifecycle hooks", () => {
 		expect(content).toContain("Follow up");
 	});
 
+	test("session_before_compact does not nest a previous handoff into a later one", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
+		const ctx = createMockCtx();
+
+		// First compaction writes handoff #1 (the daily log is empty beforehand,
+		// so handoff #1 carries no recent-context section yet).
+		await hooks.session_before_compact({}, ctx);
+		// Second compaction: handoff #2 reads the last 15 lines of the daily log,
+		// which now contain handoff #1. It must not embed handoff #1 again.
+		await hooks.session_before_compact({}, ctx);
+
+		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
+		const handoffSections = content.split("## Session Handoff").length - 1;
+		// Two compactions => exactly two handoff sections. Before the fix, handoff
+		// #2 embeds handoff #1 via its "Recent daily log context", giving three.
+		expect(handoffSections).toBe(2);
+	});
+
 	test("session_before_compact does not notify when no memory", async () => {
 		const ctx = createMockCtx();
 		await hooks.session_before_compact({}, ctx);

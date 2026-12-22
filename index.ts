@@ -1653,13 +1653,9 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		// Capture last few lines from today's daily log
-		const todayContent = readFileSafe(dailyPath(todayStr()));
-		if (todayContent?.trim()) {
-			const lines = todayContent.trim().split("\n");
-			const tail = lines.slice(-15).join("\n");
-			parts.push(`**Recent daily log context:**\n${tail}`);
-		}
+		// No "recent daily log context" section here: buildMemoryContext already
+		// injects today's daily log (its recent CONTEXT_DAILY_MAX_LINES) every turn,
+		// so embedding recent lines would nest a previous handoff into the next one.
 
 		// Intentional cache boundary: compaction drops tool history, so the
 		// snapshot must catch up to disk on every compaction — even when no
