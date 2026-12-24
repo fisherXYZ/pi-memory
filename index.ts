@@ -258,22 +258,25 @@ export type ScopeDecisionSource = "env" | "registry" | "prompt" | "headless";
 
 /**
  * Decide the memory scope for a session. Priority: env override > registry
- * entry > headless fallback (project, not persisted) > ask the user. Only
- * prompt answers are persisted by the caller; env and headless results are
- * session-local.
+ * entry > headless fallback (project) > ask the user (terminal TUI). Prompt
+ * answers and the RPC headless default are persisted by the caller; env and
+ * print/json headless results are session-local.
  */
-export function decideScope(input: { envScope?: MemoryScope; entry?: RegistryEntry; hasUI: boolean }): {
+export function decideScope(input: { envScope?: MemoryScope; entry?: RegistryEntry; mode: string }): {
 	mode?: MemoryScope;
 	source: ScopeDecisionSource;
 	persist: boolean;
 } {
 	if (input.envScope) return { mode: input.envScope, source: "env", persist: false };
 	if (input.entry) return { mode: input.entry.mode, source: "registry", persist: false };
-	// No registry record and no terminal to ask: default to isolated project
-	// memory (was: global). Webview/RPC sessions land here and would otherwise
-	// start in shared global memory every time.
-	if (!input.hasUI) return { mode: "project", source: "headless", persist: false };
-	return { source: "prompt", persist: false };
+	// Only the terminal TUI can reliably show the interactive prompt.
+	if (input.mode === "tui") return { source: "prompt", persist: false };
+	// No registry record and no terminal prompt: default to isolated project
+	// memory (was: global). RPC (pi-webview / IDE companions) sessions are
+	// interactive and actively worked in, so persist the default to the
+	// registry — a terminal session opened later then agrees and stops
+	// prompting. Print/json (`pi -p`) are one-shot and must not write it.
+	return { mode: "project", source: "headless", persist: input.mode === "rpc" };
 }
 
 // ---------------------------------------------------------------------------
@@ -555,14 +558,12 @@ export async function resolveAndApplyScope(ctx: any): Promise<void> {
 	const decision = decideScope({
 		envScope: parseScopeEnv(process.env),
 		entry: registry.projects[key],
-		// Only the terminal TUI can reliably answer interactive prompts. In RPC
-		// mode (pi-webview, IDE companions) ctx.hasUI is true, but clients may
-		// be unable to answer dialogs during session startup: pi-webview cannot
-		// respond to extension_ui_request until startup completes and would
-		// never reply, blocking session_start forever (and retrying endlessly).
-		// Fall back to the headless path there; a terminal session can still
-		// answer once (the registry is shared) or PI_MEMORY_SCOPE can force it.
-		hasUI: ctx.mode === "tui",
+		// decideScope keys the prompt/headless decision off the run mode: only
+		// the terminal TUI shows the interactive prompt; RPC (pi-webview, IDE
+		// companions) and print/json fall back to the headless project default.
+		// (RPC clients cannot answer extension_ui_request during startup, which
+		// would block session_start forever — the bc0eda9 fix.)
+		mode: ctx.mode,
 	});
 
 	let mode: MemoryScope;
@@ -591,6 +592,11 @@ export async function resolveAndApplyScope(ctx: any): Promise<void> {
 		if (mode === "project") {
 			await syncGlobalEntriesToProject(ctx);
 		}
+	} else if (decision.persist) {
+		// Headless RPC default (pi-webview / IDE companions): record the project
+		// scope so other clients (terminal TUI) agree and stop prompting. No
+		// global-entry sync — that only happens for explicit choices.
+		writeRegistry(registryFile, setProjectMode(registry, key, mode, dirName));
 	}
 }
 

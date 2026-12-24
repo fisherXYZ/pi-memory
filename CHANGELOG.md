@@ -24,10 +24,13 @@ follows [Semantic Versioning](https://semver.org/).
   sessions (`pi -p`, scripts), RPC clients (pi-webview, IDE companions), and a
   dismissed terminal prompt — now defaults to isolated project memory instead of
   the shared global memory, so webview-first workflows no longer start in global
-  on every launch. The default is computed per session and not persisted to the
-  registry; explicit choices (terminal prompt, `registry.json`, `PI_MEMORY_SCOPE`)
-  still take precedence. Opt a project back into global memory with `/memory
-  global` or the `memory_scope` tool.
+  on every launch. Interactive RPC clients (pi-webview, IDE companions) have
+  that project default **persisted** to the registry, so a terminal session
+  opened later reads it and stops prompting; one-shot `pi -p` sessions and a
+  dismissed terminal prompt default to project for the session only (no record).
+  Explicit choices (terminal prompt, `registry.json`, `PI_MEMORY_SCOPE`) still
+  take precedence. Opt a project back into global memory with `/memory global`
+  or the `memory_scope` tool.
 
 ### Fixed
 

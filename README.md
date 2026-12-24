@@ -134,18 +134,21 @@ semantic search in a new project may be slower). Global mode keeps using the exi
 `pi-memory` collection.
 
 `PI_MEMORY_SCOPE=global|project` forces a mode for one session (skips the prompt and
-is not persisted to the registry). Headless sessions (`pi -p`) with no registry
-record and no env var fall back to **project** memory and are not persisted. Note that
-`PI_MEMORY_DIR` takes precedence over project-mode directory selection (it pins the
-storage location for everyone).
+is not persisted to the registry). One-shot `pi -p` sessions (print/json mode) with no
+registry record and no env var fall back to **project** memory and are not persisted
+(a one-shot query should not define a project's scope). Note that `PI_MEMORY_DIR`
+takes precedence over project-mode directory selection (it pins the storage location
+for everyone).
 
 The startup prompt is **terminal-only**. Clients that run pi in RPC mode
 (pi-webview, IDE companions) cannot answer dialogs during session startup, so
 those sessions skip the prompt entirely: they use an existing registry choice,
-`PI_MEMORY_SCOPE`, or fall back to **project** memory — the default. A dismissed
-terminal prompt also defaults to project for that session. To use **global** memory
-for a project you also open in the webview, answer the prompt once in a terminal
-(or edit `registry.json` manually); the choice then applies everywhere.
+`PI_MEMORY_SCOPE`, or fall back to **project** memory — the default. Because RPC
+sessions are interactive, that fallback **is persisted** to the registry, so a
+terminal session opened later reads it and stops prompting. A dismissed terminal
+prompt still defaults to project for that session only (no record). To use
+**global** memory for a project, switch it with `/memory global` or the
+`memory_scope` tool from any client; the choice then applies everywhere.
 
 ### Switching scope later
 

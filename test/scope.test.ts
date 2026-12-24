@@ -169,24 +169,31 @@ describe("parseScopeEnv", () => {
 describe("decideScope", () => {
 	const entry: RegistryEntry = { mode: "project", dir: "d", chosenAt: "t" };
 	test("env wins and is not persisted", () => {
-		expect(decideScope({ envScope: "project", entry, hasUI: true })).toEqual({
+		expect(decideScope({ envScope: "project", entry, mode: "tui" })).toEqual({
 			mode: "project",
 			source: "env",
 			persist: false,
 		});
 	});
 	test("registry entry wins over headless fallback", () => {
-		expect(decideScope({ entry, hasUI: false })).toEqual({
+		expect(decideScope({ entry, mode: "rpc" })).toEqual({
 			mode: "project",
 			source: "registry",
 			persist: false,
 		});
 	});
-	test("headless unknown project falls back to project without persisting", () => {
-		expect(decideScope({ hasUI: false })).toEqual({ mode: "project", source: "headless", persist: false });
+	test("headless rpc unknown project falls back to project and persists", () => {
+		// pi-webview / IDE companions are interactive: persist the default so a
+		// terminal session opened later agrees and stops prompting.
+		expect(decideScope({ mode: "rpc" })).toEqual({ mode: "project", source: "headless", persist: true });
 	});
-	test("ui unknown project prompts", () => {
-		const d = decideScope({ hasUI: true });
+	test("headless print/json unknown project falls back to project without persisting", () => {
+		// `pi -p` is one-shot and must not write the registry.
+		expect(decideScope({ mode: "print" })).toEqual({ mode: "project", source: "headless", persist: false });
+		expect(decideScope({ mode: "json" })).toEqual({ mode: "project", source: "headless", persist: false });
+	});
+	test("tui unknown project prompts", () => {
+		const d = decideScope({ mode: "tui" });
 		expect(d.source).toBe("prompt");
 		expect(d.mode).toBeUndefined();
 	});
@@ -443,7 +450,7 @@ describe("resolveAndApplyScope mode gating", () => {
 		return { ctx, calls };
 	}
 
-	test("rpc mode never prompts: the client cannot answer dialogs at startup, so fall back to project", async () => {
+	test("rpc mode never prompts, falls back to project, and persists the default", async () => {
 		const home = setupTempHome();
 		const project = makeProjectDir();
 		try {
@@ -451,10 +458,35 @@ describe("resolveAndApplyScope mode gating", () => {
 			await resolveAndApplyScope(ctx);
 			// pi-webview runs pi with --mode rpc: hasUI is true there, but the
 			// webview cannot answer extension_ui_request during startup and would
-			// never reply, blocking session_start forever. No select may be issued.
+			// never reply, blocking session_start forever. No select may be issued,
+			// and no confirm either (global-entry sync is only for explicit choices).
 			expect(calls).toEqual([]);
 			// The headless fallback defaults to PROJECT (isolated per-project dir),
-			// not the shared global memory, and is not persisted to the registry.
+			// not the shared global memory.
+			const root = resolveProjectRoot(project);
+			expect(dailyPath("2026-01-01")).toBe(
+				path.join(home, ".pi", "agent", "memory", "projects", projectDirName(root), "daily", "2026-01-01.md"),
+			);
+			// RPC is interactive, so the default IS persisted: a terminal session
+			// opened later finds the record and stops prompting.
+			const key = normalizeProjectKey(root);
+			const registry = readRegistry(registryPath(resolveAgentDir()));
+			expect(registry.projects[key]?.mode).toBe("project");
+			expect(registry.projects[key]?.dir).toBe(projectDirName(root));
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("print/json mode (pi -p) falls back to project without persisting", async () => {
+		const home = setupTempHome();
+		const project = makeProjectDir();
+		try {
+			const { ctx, calls } = fakeCtx(project, "print");
+			await resolveAndApplyScope(ctx);
+			// One-shot print mode: no prompt, project default, no registry write.
+			expect(calls).toEqual([]);
 			const root = resolveProjectRoot(project);
 			expect(dailyPath("2026-01-01")).toBe(
 				path.join(home, ".pi", "agent", "memory", "projects", projectDirName(root), "daily", "2026-01-01.md"),
