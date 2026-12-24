@@ -17,6 +17,18 @@ follows [Semantic Versioning](https://semver.org/).
   with migration hints. Switching is refused while `PI_MEMORY_SCOPE` is set
   (the env var takes precedence).
 
+### Changed
+
+- The default memory scope when no explicit choice is made is now **project**
+  (was: global). Every path that cannot show the startup prompt — headless
+  sessions (`pi -p`, scripts), RPC clients (pi-webview, IDE companions), and a
+  dismissed terminal prompt — now defaults to isolated project memory instead of
+  the shared global memory, so webview-first workflows no longer start in global
+  on every launch. The default is computed per session and not persisted to the
+  registry; explicit choices (terminal prompt, `registry.json`, `PI_MEMORY_SCOPE`)
+  still take precedence. Opt a project back into global memory with `/memory
+  global` or the `memory_scope` tool.
+
 ### Fixed
 
 - The memory-scope startup prompt no longer blocks session start for RPC
@@ -24,7 +36,7 @@ follows [Semantic Versioning](https://semver.org/).
   UI (`hasUI` true) but cannot answer extension dialogs during startup, so the
   unanswered `select` request hung `session_start` and the client retried
   endlessly. Interactive prompts are now TUI-only; RPC sessions use an existing
-  registry choice, `PI_MEMORY_SCOPE`, or fall back to global memory. Verified
+  registry choice, `PI_MEMORY_SCOPE`, or fall back to project memory. Verified
   with `scripts/rpc-smoke.cjs` (spawns `pi --mode rpc` with an isolated agent
   dir and a stub qmd).
 - Session handoffs no longer nest previous handoffs. The "Recent daily log"

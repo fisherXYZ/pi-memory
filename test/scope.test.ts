@@ -182,8 +182,8 @@ describe("decideScope", () => {
 			persist: false,
 		});
 	});
-	test("headless unknown project falls back to global without persisting", () => {
-		expect(decideScope({ hasUI: false })).toEqual({ mode: "global", source: "headless", persist: false });
+	test("headless unknown project falls back to project without persisting", () => {
+		expect(decideScope({ hasUI: false })).toEqual({ mode: "project", source: "headless", persist: false });
 	});
 	test("ui unknown project prompts", () => {
 		const d = decideScope({ hasUI: true });
@@ -443,7 +443,7 @@ describe("resolveAndApplyScope mode gating", () => {
 		return { ctx, calls };
 	}
 
-	test("rpc mode never prompts: the client cannot answer dialogs at startup, so fall back to global", async () => {
+	test("rpc mode never prompts: the client cannot answer dialogs at startup, so fall back to project", async () => {
 		const home = setupTempHome();
 		const project = makeProjectDir();
 		try {
@@ -453,7 +453,34 @@ describe("resolveAndApplyScope mode gating", () => {
 			// webview cannot answer extension_ui_request during startup and would
 			// never reply, blocking session_start forever. No select may be issued.
 			expect(calls).toEqual([]);
-			expect(dailyPath("2026-01-01")).toBe(path.join(home, ".pi", "agent", "memory", "daily", "2026-01-01.md"));
+			// The headless fallback defaults to PROJECT (isolated per-project dir),
+			// not the shared global memory, and is not persisted to the registry.
+			const root = resolveProjectRoot(project);
+			expect(dailyPath("2026-01-01")).toBe(
+				path.join(home, ".pi", "agent", "memory", "projects", projectDirName(root), "daily", "2026-01-01.md"),
+			);
+			const registry = readRegistry(registryPath(resolveAgentDir()));
+			expect(registry.projects).toEqual({});
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("tui dismissed prompt defaults to project for the session without persisting", async () => {
+		const home = setupTempHome();
+		const project = makeProjectDir();
+		try {
+			// selectImpl returning undefined simulates the user dismissing the popup.
+			const { ctx, calls } = fakeCtx(project, "tui", async () => undefined);
+			await resolveAndApplyScope(ctx);
+			expect(calls).toEqual(["select"]);
+			// Dismissed = no explicit choice: default to project this session, but
+			// do NOT write the registry (the next session prompts again).
+			const root = resolveProjectRoot(project);
+			expect(dailyPath("2026-01-01")).toBe(
+				path.join(home, ".pi", "agent", "memory", "projects", projectDirName(root), "daily", "2026-01-01.md"),
+			);
 			const registry = readRegistry(registryPath(resolveAgentDir()));
 			expect(registry.projects).toEqual({});
 		} finally {
@@ -474,6 +501,25 @@ describe("resolveAndApplyScope mode gating", () => {
 			const registry = readRegistry(registryPath(resolveAgentDir()));
 			expect(registry.projects[key]?.mode).toBe("project");
 			expect(registry.projects[key]?.dir).toBe(projectDirName(root));
+		} finally {
+			_resetBaseDir();
+			restoreEnv();
+		}
+	});
+
+	test("tui mode persists an explicit global choice", async () => {
+		const home = setupTempHome();
+		const project = makeProjectDir();
+		try {
+			const { ctx, calls } = fakeCtx(project, "tui", async () => SCOPE_PROMPT_OPTIONS[0]);
+			await resolveAndApplyScope(ctx);
+			expect(calls).toEqual(["select"]);
+			const root = resolveProjectRoot(project);
+			const key = normalizeProjectKey(root);
+			const registry = readRegistry(registryPath(resolveAgentDir()));
+			expect(registry.projects[key]?.mode).toBe("global");
+			// Global scope writes to the shared global location, not a project dir.
+			expect(dailyPath("2026-01-01")).toBe(path.join(home, ".pi", "agent", "memory", "daily", "2026-01-01.md"));
 		} finally {
 			_resetBaseDir();
 			restoreEnv();

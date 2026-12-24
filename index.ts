@@ -258,7 +258,7 @@ export type ScopeDecisionSource = "env" | "registry" | "prompt" | "headless";
 
 /**
  * Decide the memory scope for a session. Priority: env override > registry
- * entry > headless fallback (global, not persisted) > ask the user. Only
+ * entry > headless fallback (project, not persisted) > ask the user. Only
  * prompt answers are persisted by the caller; env and headless results are
  * session-local.
  */
@@ -269,7 +269,10 @@ export function decideScope(input: { envScope?: MemoryScope; entry?: RegistryEnt
 } {
 	if (input.envScope) return { mode: input.envScope, source: "env", persist: false };
 	if (input.entry) return { mode: input.entry.mode, source: "registry", persist: false };
-	if (!input.hasUI) return { mode: "global", source: "headless", persist: false };
+	// No registry record and no terminal to ask: default to isolated project
+	// memory (was: global). Webview/RPC sessions land here and would otherwise
+	// start in shared global memory every time.
+	if (!input.hasUI) return { mode: "project", source: "headless", persist: false };
 	return { source: "prompt", persist: false };
 }
 
@@ -541,8 +544,8 @@ async function syncGlobalEntriesToProject(ctx: any): Promise<void> {
 /**
  * Resolve the memory scope for the current session and apply it. Called at
  * session_start before any qmd or memory access. Priority: PI_MEMORY_SCOPE
- * env > registry record > headless fallback (global) > interactive prompt.
- * Only prompt answers are written to the registry.
+ * env > registry record > headless fallback (project) > interactive prompt.
+ * Only explicit prompt answers are written to the registry.
  */
 export async function resolveAndApplyScope(ctx: any): Promise<void> {
 	const root = resolveProjectRoot(ctx.cwd);
@@ -563,23 +566,31 @@ export async function resolveAndApplyScope(ctx: any): Promise<void> {
 	});
 
 	let mode: MemoryScope;
+	let explicitChoice = false;
 	if (decision.mode) {
 		mode = decision.mode;
 	} else {
 		const choice = await promptScopeChoice(ctx);
-		if (!choice) return; // dismissed: stay global this session, registry untouched
-		mode = choice;
+		if (choice) {
+			mode = choice;
+			explicitChoice = true;
+		} else {
+			// Dismissed (or answered nothing): no explicit choice was made. Fall
+			// back to the same default as the headless path (project) for this
+			// session only — do not write the registry (the next session asks
+			// again) and do not sync global entries.
+			mode = "project";
+		}
 	}
 
 	const dirName = mode === "project" ? projectDirName(root) : "";
 	applyMemoryScope(mode, root, mode === "project" ? dirName : undefined);
 
-	if (decision.source === "prompt") {
+	if (explicitChoice) {
 		writeRegistry(registryFile, setProjectMode(registry, key, mode, dirName));
-	}
-
-	if (decision.source === "prompt" && mode === "project") {
-		await syncGlobalEntriesToProject(ctx);
+		if (mode === "project") {
+			await syncGlobalEntriesToProject(ctx);
+		}
 	}
 }
 
