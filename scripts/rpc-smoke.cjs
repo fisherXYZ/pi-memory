@@ -131,6 +131,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 	try {
 		probe = fs.readFileSync(path.join(root, "probe.log"), "utf-8").trim();
 	} catch {}
+	// Registry check: in RPC mode the headless project default should now be
+	// persisted (scope-switch option A). Find registry.json anywhere under root.
+	let registryInfo = "(registry.json not found)";
+	try {
+		const found = [];
+		const walk = (dir) => {
+			for (const name of fs.readdirSync(dir, { withFileTypes: true })) {
+				const p = path.join(dir, name.name);
+				if (name.isDirectory()) walk(p);
+				else if (name.name === "registry.json") found.push(p);
+			}
+		};
+		walk(root);
+		if (found.length) {
+			registryInfo = found
+				.map((p) => `${path.relative(root, p)}: ${fs.readFileSync(p, "utf-8").replace(/\s+/g, " ").trim()}`)
+				.join(" | ");
+		}
+	} catch (e) {
+		registryInfo = `(registry check error: ${e?.message ?? e})`;
+	}
 	try {
 		fs.rmSync(root, { recursive: true, force: true });
 	} catch {}
@@ -142,6 +163,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 	console.log("get_state answered:", stateResponse ? `YES (success=${stateResponse.success})` : "NO (blocked)");
 	console.log("stub qmd         :", qmdCalls);
 	console.log("probe extension  :", probe);
+	console.log("registry (rpc)   :", registryInfo);
 	console.log("--- raw stdout (first lines) ---");
 	for (const l of rawLines) console.log("  " + l);
 	if (stderrTail) {
